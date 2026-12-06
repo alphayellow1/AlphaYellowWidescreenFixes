@@ -32,7 +32,7 @@ protected:
 
 	const char* FixVersion() const override
 	{
-		return "1.8.1";
+		return "1.8.2";
 	}
 
 	const char* TargetName() const override
@@ -64,9 +64,11 @@ protected:
 		inipp::get_value(ini.sections["Settings"], "FOVFactor", m_fovFactor);
 		inipp::get_value(ini.sections["Settings"], "RunMultipleInstances", m_runMultipleInstances);
 		inipp::get_value(ini.sections["Settings"], "SkipIntroVideos", m_skipIntroVideos);
+		inipp::get_value(ini.sections["Settings"], "RemoveCutsceneBlackBars", m_removeCutsceneBlackBars);
 		spdlog_confparse(m_fovFactor);
 		spdlog_confparse(m_runMultipleInstances);
 		spdlog_confparse(m_skipIntroVideos);
+		spdlog_confparse(m_removeCutsceneBlackBars);
 	}
 
 	void ApplyFix() override
@@ -130,6 +132,8 @@ protected:
 				});
 			}
 
+			InitializeDLL();
+
 			m_cameraFOVScansResult = Memory::PatternScan(ExeModule(), "8B B0 ?? ?? ?? ?? 89 B4 24 ?? ?? ?? ?? 8B B0 ?? ?? ?? ?? 89 B4 24",
 			"D9 80 ?? ?? ?? ?? D8 0D ?? ?? ?? ?? D8 2D ?? ?? ?? ?? D9 F2 DD D8 DD DA");
 			if (Memory::AreAllSignaturesValid(m_cameraFOVScansResult) == true)
@@ -146,17 +150,25 @@ protected:
 					s_instance_->m_currentCameraHFOV = Memory::ReadMem(ctx.eax + 0x154);
 					s_instance_->m_currentCameraVFOV = Memory::ReadMem(ctx.eax + 0x158);
 
+					uintptr_t manager = *reinterpret_cast<uintptr_t*>((uintptr_t)s_instance_->m_clientShellDllModule + 0xF934C);
+					uint8_t letterboxState = *reinterpret_cast<uint8_t*>(manager + 0xEB6C);
+
+					if (letterboxState == 1)
+					{
+						s_instance_->m_effectiveFovFactor = 1.0f;
+					}
+					else if (letterboxState == 0)
+					{
+						s_instance_->m_effectiveFovFactor = s_instance_->m_fovFactor;
+					}
+
 					if (s_instance_->m_currentCameraHFOV == s_instance_->m_defaultCameraHFOV && Maths::isClose(s_instance_->m_currentCameraVFOV, s_instance_->m_defaultCameraHFOV))
 					{
 						s_instance_->m_newCameraHFOV = Maths::CalculateNewHFOV_RadBased(s_instance_->m_currentCameraHFOV, s_instance_->m_aspectRatioScale); // Main/Pause Menu HFOV
 					}
-					else if (s_instance_->m_currentCameraHFOV == s_instance_->m_defaultCameraHFOV && Maths::isClose(s_instance_->m_currentCameraVFOV, s_instance_->m_defaultCameraVFOV / s_instance_->m_aspectRatioScale))
-					{
-						s_instance_->m_newCameraHFOV = Maths::CalculateNewHFOV_RadBased(s_instance_->m_currentCameraHFOV, s_instance_->m_aspectRatioScale, s_instance_->m_fovFactor); // Default HFOV
-					}
 					else
 					{
-						s_instance_->m_newCameraHFOV = Maths::CalculateNewHFOV_RadBased(s_instance_->m_currentCameraHFOV, s_instance_->m_aspectRatioScale); // Gameplay HFOVs
+						s_instance_->m_newCameraHFOV = Maths::CalculateNewHFOV_RadBased(s_instance_->m_currentCameraHFOV, s_instance_->m_aspectRatioScale, s_instance_->m_effectiveFovFactor); // Default HFOV
 					}
 
 					ctx.esi = std::bit_cast<uintptr_t>(s_instance_->m_newCameraHFOV);
@@ -169,17 +181,25 @@ protected:
 					s_instance_->m_currentCameraHFOV = Memory::ReadMem(ctx.eax + 0x154);
 					s_instance_->m_currentCameraVFOV = Memory::ReadMem(ctx.eax + 0x158);
 
+					uintptr_t manager = *reinterpret_cast<uintptr_t*>((uintptr_t)s_instance_->m_clientShellDllModule + 0xF934C);
+					uint8_t letterboxState = *reinterpret_cast<uint8_t*>(manager + 0xEB6C);
+
+					if (letterboxState == 1)
+					{
+						s_instance_->m_effectiveFovFactor = 1.0f;
+					}
+					else if (letterboxState == 0)
+					{
+						s_instance_->m_effectiveFovFactor = s_instance_->m_fovFactor;
+					}
+
 					if (s_instance_->m_currentCameraHFOV == s_instance_->m_defaultCameraHFOV && Maths::isClose(s_instance_->m_currentCameraVFOV, s_instance_->m_defaultCameraHFOV))
 					{
 						s_instance_->m_newCameraVFOV = s_instance_->m_currentCameraVFOV; // Main/Pause Menu VFOV
 					}
-					else if (s_instance_->m_currentCameraHFOV == s_instance_->m_defaultCameraHFOV && Maths::isClose(s_instance_->m_currentCameraVFOV, s_instance_->m_defaultCameraVFOV / s_instance_->m_aspectRatioScale))
-					{
-						s_instance_->m_newCameraVFOV = Maths::CalculateNewVFOV_RadBased(s_instance_->m_currentCameraVFOV * s_instance_->m_aspectRatioScale, s_instance_->m_fovFactor); // Default VFOV
-					}
 					else
 					{
-						s_instance_->m_newCameraVFOV = Maths::CalculateNewVFOV_RadBased(s_instance_->m_currentCameraVFOV * s_instance_->m_aspectRatioScale); // Gameplay VFOVs
+						s_instance_->m_newCameraVFOV = Maths::CalculateNewVFOV_RadBased(s_instance_->m_currentCameraVFOV * s_instance_->m_aspectRatioScale, s_instance_->m_effectiveFovFactor); // Default VFOV
 					}
 
 					ctx.esi = std::bit_cast<uintptr_t>(s_instance_->m_newCameraVFOV);
@@ -202,9 +222,6 @@ protected:
 
 			if (m_skipIntroVideos == true)
 			{
-				m_clientShellDllModule = Memory::GetHandle("cshell.dll");
-				m_clientShellDllModuleName = Memory::GetModuleName(m_clientShellDllModule);
-
 				m_skipIntroVideosScanResult = Memory::PatternScan(m_clientShellDllModule, "A1 ?? ?? ?? ?? 68 ?? ?? ?? ?? FF 90 ?? ?? ?? ?? 83 C4 ?? 85 C0 0F 84");
 				if (m_skipIntroVideosScanResult)
 				{
@@ -220,7 +237,25 @@ protected:
 					spdlog::error("Failed to locate skip intro videos instruction memory address.");
 					return;
 				}
-			}	
+			}
+
+			if (m_removeCutsceneBlackBars == true)
+			{
+				m_windowDrawScanResult = Memory::PatternScan(m_clientShellDllModule, "83 EC 0C 56 8B F1 8B 46 60 85 C0 0F 84 ?? ?? ?? ?? 8B 06 FF 50 48");
+				if (m_windowDrawScanResult)
+				{
+					spdlog::info("Window Draw Function: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_windowDrawScanResult - reinterpret_cast<std::uint8_t*>(m_clientShellDllModule));
+
+					m_windowDrawHook = safetyhook::create_inline(m_windowDrawScanResult, reinterpret_cast<void*>(&WindowDrawHook));
+
+					m_originalWindowDraw = m_windowDrawHook.original<WindowDrawFunction>();
+				}
+				else
+				{
+					spdlog::error("Failed to locate window draw function.");
+					return;
+				}
+			}
 		}
 
 		if (Util::stringcmp_caseless(ExeName(), "Sanity.exe"))
@@ -291,21 +326,56 @@ private:
 
 	static constexpr float m_oldAspectRatio = 4.0f / 3.0f;
 	static constexpr float m_defaultCameraHFOV = 1.5707963705062866f; // 90 degrees in radians
-	static constexpr float m_defaultCameraVFOV = 1.1780972480773926f; // 67.5 degrees in radians
 
 	float m_currentCameraHFOV = 0.0f;
 	float m_currentCameraVFOV = 0.0f;
 	float m_newCameraHFOV = 0.0f;
 	float m_newCameraVFOV = 0.0f;
+	float m_currentCameraHFOV2 = 0.0f;
+	float m_newCameraHFOV2 = 0.0f;
+	float m_currentCameraVFOV2 = 0.0f;
+	float m_newCameraVFOV2 = 0.0f;
+	float m_effectiveFovFactor = 0.0f;
 
 	bool m_runMultipleInstances = false;
 	bool m_skipIntroVideos = false;
+	bool m_removeCutsceneBlackBars = false;
+
+	using WindowDrawFunction = std::int32_t(__thiscall*)(void* self, std::uintptr_t argument);
+
+	SafetyHookInline m_windowDrawHook{};
+	WindowDrawFunction m_originalWindowDraw = nullptr;
+
+	static std::int32_t __fastcall WindowDrawHook(void* self, void*, std::uintptr_t argument)
+	{
+		if (s_instance_->m_removeCutsceneBlackBars && s_instance_->m_clientShellDllModule)
+		{
+			const auto moduleBase = reinterpret_cast<std::uintptr_t>(s_instance_->m_clientShellDllModule);
+			const auto manager = *reinterpret_cast<std::uintptr_t*>(moduleBase + 0xF934C);
+
+			if (manager)
+			{
+				const auto object = reinterpret_cast<std::uintptr_t>(self);
+				const auto topLetterbox = manager + 0xE8C4;
+				const auto bottomLetterbox = manager + 0xEA18;
+
+				if (object == topLetterbox || object == bottomLetterbox)
+				{
+					return 1;
+				}
+			}
+		}
+
+		return s_instance_->m_originalWindowDraw(self, argument);
+	}
 
 	std::vector<std::uint8_t*> m_resolutionScansResult{};
 	std::vector<std::uint8_t*> m_cameraFOVScansResult{};
+	std::vector<std::uint8_t*> m_cutsceneBlackBarsScansResult{};
 	std::uint8_t* m_skipIntroVideosScanResult = nullptr;
 	std::uint8_t* m_bitDepthCheckScanResult = nullptr;
 	std::uint8_t* m_multipleInstancesCheckScanResult = nullptr;
+	std::uint8_t* m_windowDrawScanResult = nullptr;
 
 	SafetyHookMid m_resolutionHook{};
 	SafetyHookMid m_binkVideoRectHook{};
@@ -324,7 +394,8 @@ private:
 	enum CameraFOVInstructionsIndex
 	{
 		FOV1,
-		FOV2
+		FOV2,
+		FOV3
 	};
 
 	enum SkipIntroVideosInstructionsIndex
@@ -339,6 +410,12 @@ private:
 		m_newResY = Memory::ReadMem(ctx.eax + 0x38);
 		m_newAspectRatio = static_cast<float>(m_newResX) / static_cast<float>(m_newResY);
 		m_aspectRatioScale = s_instance_->m_newAspectRatio / m_oldAspectRatio;
+	}
+
+	void InitializeDLL()
+	{
+		m_clientShellDllModule = Memory::GetHandle("cshell.dll");
+		m_clientShellDllModuleName = Memory::GetModuleName(m_clientShellDllModule);
 	}
 
 	std::unique_ptr<DllNotificationWatcher> m_gameWatcher;
