@@ -32,7 +32,7 @@ protected:
 
 	const char* FixVersion() const override
 	{
-		return "1.8.2";
+		return "1.8.3";
 	}
 
 	const char* TargetName() const override
@@ -227,9 +227,19 @@ protected:
 				{
 					spdlog::info("Intro Videos Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_skipIntroVideosScanResult - (std::uint8_t*)m_clientShellDllModule);
 
-					m_skipIntroVideosHook = safetyhook::create_mid(m_skipIntroVideosScanResult, [](SafetyHookContext & ctx)
+					if (*(m_skipIntroVideosScanResult - 16) == 0x0F && *(m_skipIntroVideosScanResult - 15) == 0x84)
 					{
-						ctx.eip = reinterpret_cast<std::uintptr_t>(s_instance_->m_clientShellDllModule) + 0x2B84C;
+						const auto jeOffset = *reinterpret_cast<std::int32_t*>(m_skipIntroVideosScanResult - 14);
+						s_instance_->m_skipIntroVideosTargetAddress = reinterpret_cast<std::uintptr_t>(m_skipIntroVideosScanResult - 10) + jeOffset;
+					}
+					else
+					{
+						s_instance_->m_skipIntroVideosTargetAddress = reinterpret_cast<std::uintptr_t>(s_instance_->m_clientShellDllModule) + 0x2B84C;
+					}
+
+					m_skipIntroVideosHook = safetyhook::create_mid(m_skipIntroVideosScanResult, [](SafetyHookContext& ctx)
+					{
+						ctx.eip = s_instance_->m_skipIntroVideosTargetAddress;
 					});
 				}
 				else
@@ -340,6 +350,8 @@ private:
 	bool m_runMultipleInstances = false;
 	bool m_skipIntroVideos = false;
 	bool m_removeCutsceneBlackBars = false;
+
+	uintptr_t m_skipIntroVideosTargetAddress = 0;
 
 	using WindowDrawFunction = std::int32_t(__thiscall*)(void* self, std::uintptr_t argument);
 
