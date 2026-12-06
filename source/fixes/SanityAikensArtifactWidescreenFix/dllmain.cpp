@@ -32,7 +32,7 @@ protected:
 
 	const char* FixVersion() const override
 	{
-		return "1.8.3";
+		return "1.8.4";
 	}
 
 	const char* TargetName() const override
@@ -220,6 +220,27 @@ protected:
 				});
 			}
 
+			m_cameraDrawDistanceScanResult = Memory::PatternScan(ExeModule(), "8B 0D ?? ?? ?? ?? 89 94 24");
+			if (m_cameraDrawDistanceScanResult)
+			{
+				spdlog::info("Camera Draw Distance Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_cameraDrawDistanceScanResult - (std::uint8_t*)ExeModule());
+
+				Memory::WriteNOPs(m_cameraDrawDistanceScanResult, 6);
+
+				// This fixes the camera clipping at far distances
+				m_cameraDrawDistanceHook = safetyhook::create_mid(m_cameraDrawDistanceScanResult, [](SafetyHookContext& ctx)
+				{					
+					ctx.ecx = std::bit_cast<uintptr_t>(m_newCameraDrawDistance);
+				});
+			}
+			else
+			{
+				spdlog::info("Failed to locate camera draw distance instruction memory address.");
+				return;
+			}
+
+			Memory::WriteNOPs((uint8_t*)m_clientShellDllModule + 0x4B8AA, 2);
+
 			if (m_skipIntroVideos == true)
 			{
 				m_skipIntroVideosScanResult = Memory::PatternScan(m_clientShellDllModule, "A1 ?? ?? ?? ?? 68 ?? ?? ?? ?? FF 90 ?? ?? ?? ?? 83 C4 ?? 85 C0 0F 84");
@@ -336,6 +357,7 @@ private:
 
 	static constexpr float m_oldAspectRatio = 4.0f / 3.0f;
 	static constexpr float m_defaultCameraHFOV = 1.5707963705062866f; // 90 degrees in radians
+	static constexpr float m_newCameraDrawDistance = 10000.0f;
 
 	float m_currentCameraHFOV = 0.0f;
 	float m_currentCameraVFOV = 0.0f;
@@ -388,6 +410,7 @@ private:
 	std::uint8_t* m_bitDepthCheckScanResult = nullptr;
 	std::uint8_t* m_multipleInstancesCheckScanResult = nullptr;
 	std::uint8_t* m_windowDrawScanResult = nullptr;
+	std::uint8_t* m_cameraDrawDistanceScanResult = nullptr;
 
 	SafetyHookMid m_resolutionHook{};
 	SafetyHookMid m_binkVideoRectHook{};
@@ -396,6 +419,8 @@ private:
 	SafetyHookMid m_cameraVFOV1Hook{};
 	SafetyHookMid m_cameraHFOV2Hook{};
 	SafetyHookMid m_cameraVFOV2Hook{};
+	SafetyHookMid m_cameraDrawDistanceHook{};
+	SafetyHookMid m_blackFogHook{};
 
 	enum ResolutionInstructionsIndex
 	{
@@ -414,6 +439,12 @@ private:
 	{
 		IntroVideos,
 		SplashScreen
+	};
+
+	enum CameraDrawDistanceInstructionsIndex
+	{
+		DrawDistance,
+		BlackFog
 	};
 
 	void ResolutionMidHook(SafetyHookContext& ctx)
