@@ -32,7 +32,7 @@ protected:
 
 	const char* FixVersion() const override
 	{
-		return "1.8";
+		return "1.8.1";
 	}
 
 	const char* TargetName() const override
@@ -130,15 +130,18 @@ protected:
 				});
 			}
 
-			m_cameraFOVScanResult = Memory::PatternScan(ExeModule(), "8B B0 ?? ?? ?? ?? 89 B4 24 ?? ?? ?? ?? 8B B0 ?? ?? ?? ?? 89 B4 24");
-			if (m_cameraFOVScanResult)
+			m_cameraFOVScansResult = Memory::PatternScan(ExeModule(), "8B B0 ?? ?? ?? ?? 89 B4 24 ?? ?? ?? ?? 8B B0 ?? ?? ?? ?? 89 B4 24",
+			"D9 80 ?? ?? ?? ?? D8 0D ?? ?? ?? ?? D8 2D ?? ?? ?? ?? D9 F2 DD D8 DD DA");
+			if (Memory::AreAllSignaturesValid(m_cameraFOVScansResult) == true)
 			{
-				spdlog::info("Camera HFOV Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_cameraFOVScanResult - (std::uint8_t*)ExeModule());
-				spdlog::info("Camera VFOV Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_cameraFOVScanResult + 13 - (std::uint8_t*)ExeModule());
+				spdlog::info("Camera HFOV Instruction 1: Address is {:s}+{:x}", ExeName().c_str(), m_cameraFOVScansResult[FOV1] - (std::uint8_t*)ExeModule());
+				spdlog::info("Camera VFOV Instruction 1: Address is {:s}+{:x}", ExeName().c_str(), m_cameraFOVScansResult[FOV1] + 13 - (std::uint8_t*)ExeModule());
+				spdlog::info("Camera HFOV Instruction 2: Address is {:s}+{:x}", ExeName().c_str(), m_cameraFOVScansResult[FOV2] - (std::uint8_t*)ExeModule());
+				spdlog::info("Camera VFOV Instruction 2: Address is {:s}+{:x}", ExeName().c_str(), m_cameraFOVScansResult[FOV2] + 58 - (std::uint8_t*)ExeModule());
 
-				Memory::WriteNOPs(m_cameraFOVScanResult, 6);
+				Memory::WriteNOPs(m_cameraFOVScansResult[FOV1], 6);
 
-				m_cameraHFOVHook = safetyhook::create_mid(m_cameraFOVScanResult, [](SafetyHookContext& ctx)
+				m_cameraHFOV1Hook = safetyhook::create_mid(m_cameraFOVScansResult[FOV1], [](SafetyHookContext& ctx)
 				{
 					s_instance_->m_currentCameraHFOV = Memory::ReadMem(ctx.eax + 0x154);
 					s_instance_->m_currentCameraVFOV = Memory::ReadMem(ctx.eax + 0x158);
@@ -159,9 +162,9 @@ protected:
 					ctx.esi = std::bit_cast<uintptr_t>(s_instance_->m_newCameraHFOV);
 				});
 
-				Memory::WriteNOPs(m_cameraFOVScanResult + 13, 6);
+				Memory::WriteNOPs(m_cameraFOVScansResult[FOV1] + 13, 6);
 
-				m_cameraVFOVHook = safetyhook::create_mid(m_cameraFOVScanResult + 13, [](SafetyHookContext& ctx)
+				m_cameraVFOV1Hook = safetyhook::create_mid(m_cameraFOVScansResult[FOV1] + 13, [](SafetyHookContext& ctx)
 				{
 					s_instance_->m_currentCameraHFOV = Memory::ReadMem(ctx.eax + 0x154);
 					s_instance_->m_currentCameraVFOV = Memory::ReadMem(ctx.eax + 0x158);
@@ -181,11 +184,20 @@ protected:
 
 					ctx.esi = std::bit_cast<uintptr_t>(s_instance_->m_newCameraVFOV);
 				});
-			}
-			else
-			{
-				spdlog::error("Failed to locate camera FOV instructions scan memory address.");
-				return;
+
+				Memory::WriteNOPs(m_cameraFOVScansResult[FOV2], 6);
+
+				m_cameraHFOV2Hook = safetyhook::create_mid(m_cameraFOVScansResult[FOV2], [](SafetyHookContext& ctx)
+				{
+					FPU::FLD(s_instance_->m_newCameraHFOV);
+				});
+
+				Memory::WriteNOPs(m_cameraFOVScansResult[FOV2] + 58, 6);
+
+				m_cameraVFOV2Hook = safetyhook::create_mid(m_cameraFOVScansResult[FOV2] + 58, [](SafetyHookContext& ctx)
+				{
+					FPU::FLD(s_instance_->m_newCameraVFOV);
+				});
 			}
 
 			if (m_skipIntroVideos == true)
@@ -294,13 +306,14 @@ private:
 	std::uint8_t* m_skipIntroVideosScanResult = nullptr;
 	std::uint8_t* m_bitDepthCheckScanResult = nullptr;
 	std::uint8_t* m_multipleInstancesCheckScanResult = nullptr;
-	std::uint8_t* m_cameraFOVScanResult = nullptr;
 
 	SafetyHookMid m_resolutionHook{};
 	SafetyHookMid m_binkVideoRectHook{};
 	SafetyHookMid m_skipIntroVideosHook{};
-	SafetyHookMid m_cameraHFOVHook{};
-	SafetyHookMid m_cameraVFOVHook{};
+	SafetyHookMid m_cameraHFOV1Hook{};
+	SafetyHookMid m_cameraVFOV1Hook{};
+	SafetyHookMid m_cameraHFOV2Hook{};
+	SafetyHookMid m_cameraVFOV2Hook{};
 
 	enum ResolutionInstructionsIndex
 	{
@@ -310,8 +323,8 @@ private:
 
 	enum CameraFOVInstructionsIndex
 	{
-		HFOV,
-		VFOV
+		FOV1,
+		FOV2
 	};
 
 	enum SkipIntroVideosInstructionsIndex
