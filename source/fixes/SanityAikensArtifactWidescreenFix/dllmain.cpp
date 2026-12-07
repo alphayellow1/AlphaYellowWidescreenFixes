@@ -32,7 +32,7 @@ protected:
 
 	const char* FixVersion() const override
 	{
-		return "1.8.4";
+		return "1.8.5";
 	}
 
 	const char* TargetName() const override
@@ -134,6 +134,19 @@ protected:
 
 			InitializeDLL();
 
+			m_interfaceManagerPointerScanResult = Memory::PatternScan(m_clientShellDllModule, "A1 ?? ?? ?? ?? 8A 80 ?? ?? ?? ?? 3C ?? 0F 84");
+			if (m_interfaceManagerPointerScanResult)
+			{
+				spdlog::info("Interface Manager Pointer Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_interfaceManagerPointerScanResult - (std::uint8_t*)m_clientShellDllModule);
+
+				s_instance_->g_interfaceManagerPointer = Memory::GetPointerFromAddress(m_interfaceManagerPointerScanResult + 1, Memory::PointerMode::Absolute);
+			}
+			else
+			{
+				spdlog::error("Failed to locate interface manager pointer memory address.");
+				return;
+			}
+
 			m_cameraFOVScansResult = Memory::PatternScan(ExeModule(), "8B B0 ?? ?? ?? ?? 89 B4 24 ?? ?? ?? ?? 8B B0 ?? ?? ?? ?? 89 B4 24",
 			"D9 80 ?? ?? ?? ?? D8 0D ?? ?? ?? ?? D8 2D ?? ?? ?? ?? D9 F2 DD D8 DD DA");
 			if (Memory::AreAllSignaturesValid(m_cameraFOVScansResult) == true)
@@ -150,25 +163,15 @@ protected:
 					s_instance_->m_currentCameraHFOV = Memory::ReadMem(ctx.eax + 0x154);
 					s_instance_->m_currentCameraVFOV = Memory::ReadMem(ctx.eax + 0x158);
 
-					uintptr_t manager = *reinterpret_cast<uintptr_t*>((uintptr_t)s_instance_->m_clientShellDllModule + 0xF934C);
-					uint8_t letterboxState = *reinterpret_cast<uint8_t*>(manager + 0xEB6C);
-
-					if (letterboxState == 1)
-					{
-						s_instance_->m_effectiveFovFactor = 1.0f;
-					}
-					else if (letterboxState == 0)
-					{
-						s_instance_->m_effectiveFovFactor = s_instance_->m_fovFactor;
-					}
+					s_instance_->UpdateFovFactor();
 
 					if (s_instance_->m_currentCameraHFOV == s_instance_->m_defaultCameraHFOV && Maths::isClose(s_instance_->m_currentCameraVFOV, s_instance_->m_defaultCameraHFOV))
 					{
-						s_instance_->m_newCameraHFOV = Maths::CalculateNewHFOV_RadBased(s_instance_->m_currentCameraHFOV, s_instance_->m_aspectRatioScale); // Main/Pause Menu HFOV
+						s_instance_->m_newCameraHFOV = Maths::CalculateNewHFOV_RadBased(s_instance_->m_currentCameraHFOV, s_instance_->m_aspectRatioScale);
 					}
 					else
 					{
-						s_instance_->m_newCameraHFOV = Maths::CalculateNewHFOV_RadBased(s_instance_->m_currentCameraHFOV, s_instance_->m_aspectRatioScale, s_instance_->m_effectiveFovFactor); // Default HFOV
+						s_instance_->m_newCameraHFOV = Maths::CalculateNewHFOV_RadBased(s_instance_->m_currentCameraHFOV, s_instance_->m_aspectRatioScale, s_instance_->m_effectiveFovFactor);
 					}
 
 					ctx.esi = std::bit_cast<uintptr_t>(s_instance_->m_newCameraHFOV);
@@ -181,17 +184,7 @@ protected:
 					s_instance_->m_currentCameraHFOV = Memory::ReadMem(ctx.eax + 0x154);
 					s_instance_->m_currentCameraVFOV = Memory::ReadMem(ctx.eax + 0x158);
 
-					uintptr_t manager = *reinterpret_cast<uintptr_t*>((uintptr_t)s_instance_->m_clientShellDllModule + 0xF934C);
-					uint8_t letterboxState = *reinterpret_cast<uint8_t*>(manager + 0xEB6C);
-
-					if (letterboxState == 1)
-					{
-						s_instance_->m_effectiveFovFactor = 1.0f;
-					}
-					else if (letterboxState == 0)
-					{
-						s_instance_->m_effectiveFovFactor = s_instance_->m_fovFactor;
-					}
+					s_instance_->UpdateFovFactor();
 
 					if (s_instance_->m_currentCameraHFOV == s_instance_->m_defaultCameraHFOV && Maths::isClose(s_instance_->m_currentCameraVFOV, s_instance_->m_defaultCameraHFOV))
 					{
@@ -199,7 +192,7 @@ protected:
 					}
 					else
 					{
-						s_instance_->m_newCameraVFOV = Maths::CalculateNewVFOV_RadBased(s_instance_->m_currentCameraVFOV * s_instance_->m_aspectRatioScale, s_instance_->m_effectiveFovFactor); // Default VFOV
+						s_instance_->m_newCameraVFOV = Maths::CalculateNewVFOV_RadBased(s_instance_->m_currentCameraVFOV * s_instance_->m_aspectRatioScale, s_instance_->m_effectiveFovFactor);
 					}
 
 					ctx.esi = std::bit_cast<uintptr_t>(s_instance_->m_newCameraVFOV);
@@ -373,6 +366,9 @@ private:
 	bool m_skipIntroVideos = false;
 	bool m_removeCutsceneBlackBars = false;
 
+	uint8_t m_letterboxState = 0;
+	uintptr_t g_interfaceManagerPointer = 0;
+	uintptr_t g_interfaceManagerAddress = 0;
 	uintptr_t m_skipIntroVideosTargetAddress = 0;
 
 	using WindowDrawFunction = std::int32_t(__thiscall*)(void* self, std::uintptr_t argument);
@@ -382,21 +378,20 @@ private:
 
 	static std::int32_t __fastcall WindowDrawHook(void* self, void*, std::uintptr_t argument)
 	{
-		if (s_instance_->m_removeCutsceneBlackBars && s_instance_->m_clientShellDllModule)
+		if (s_instance_->g_interfaceManagerPointer)
 		{
-			const auto moduleBase = reinterpret_cast<std::uintptr_t>(s_instance_->m_clientShellDllModule);
-			const auto manager = *reinterpret_cast<std::uintptr_t*>(moduleBase + 0xF934C);
+			s_instance_->GetInterfaceManagerAddress();
+		}			
 
-			if (manager)
+		if (s_instance_->g_interfaceManagerAddress)
+		{
+			const auto object = reinterpret_cast<std::uintptr_t>(self);
+			const auto topLetterbox = s_instance_->g_interfaceManagerAddress + 0xE8C4;
+			const auto bottomLetterbox = s_instance_->g_interfaceManagerAddress + 0xEA18;
+
+			if (object == topLetterbox || object == bottomLetterbox)
 			{
-				const auto object = reinterpret_cast<std::uintptr_t>(self);
-				const auto topLetterbox = manager + 0xE8C4;
-				const auto bottomLetterbox = manager + 0xEA18;
-
-				if (object == topLetterbox || object == bottomLetterbox)
-				{
-					return 1;
-				}
+				return 1;
 			}
 		}
 
@@ -411,6 +406,7 @@ private:
 	std::uint8_t* m_multipleInstancesCheckScanResult = nullptr;
 	std::uint8_t* m_windowDrawScanResult = nullptr;
 	std::uint8_t* m_cameraDrawDistanceScanResult = nullptr;
+	std::uint8_t* m_interfaceManagerPointerScanResult = nullptr;
 
 	SafetyHookMid m_resolutionHook{};
 	SafetyHookMid m_binkVideoRectHook{};
@@ -420,7 +416,6 @@ private:
 	SafetyHookMid m_cameraHFOV2Hook{};
 	SafetyHookMid m_cameraVFOV2Hook{};
 	SafetyHookMid m_cameraDrawDistanceHook{};
-	SafetyHookMid m_blackFogHook{};
 
 	enum ResolutionInstructionsIndex
 	{
@@ -459,6 +454,63 @@ private:
 	{
 		m_clientShellDllModule = Memory::GetHandle("cshell.dll");
 		m_clientShellDllModuleName = Memory::GetModuleName(m_clientShellDllModule);
+	}
+
+	void GetInterfaceManagerAddress()
+	{
+		g_interfaceManagerAddress = *reinterpret_cast<const std::uintptr_t*>(g_interfaceManagerPointer);
+	}
+
+	void UpdateFovFactor() noexcept
+	{
+		if (!g_interfaceManagerPointer)
+		{
+			m_letterboxState = 0;
+			m_effectiveFovFactor = m_fovFactor;
+			return;
+		}
+
+		GetInterfaceManagerAddress();
+
+		if (!g_interfaceManagerAddress)
+		{
+			m_letterboxState = 0;
+			m_effectiveFovFactor = m_fovFactor;
+			return;
+		}
+
+		constexpr std::uintptr_t topLetterboxOffset = 0xE8C4;
+		constexpr std::uintptr_t bottomLetterboxOffset = 0xEA18;
+		constexpr std::uintptr_t fadeDurationOffset = 0x148;
+		constexpr std::uintptr_t targetAlphaOffset = 0x150;
+
+		const auto topLetterbox = g_interfaceManagerAddress + topLetterboxOffset;
+		const auto bottomLetterbox = g_interfaceManagerAddress + bottomLetterboxOffset;
+
+		m_letterboxState = *reinterpret_cast<const std::uint8_t*>(g_interfaceManagerAddress + 0xEB6C);
+
+		const float topFadeDuration = *reinterpret_cast<const float*>(topLetterbox + fadeDurationOffset);
+		const float bottomFadeDuration = *reinterpret_cast<const float*>(bottomLetterbox + fadeDurationOffset);
+		const std::int32_t topTargetAlpha = *reinterpret_cast<const std::int32_t*>(topLetterbox + targetAlphaOffset);
+		const std::int32_t bottomTargetAlpha = *reinterpret_cast<const std::int32_t*>(bottomLetterbox + targetAlphaOffset);
+		const bool topTransitionActive = topFadeDuration > 0.0f;
+		const bool bottomTransitionActive = bottomFadeDuration > 0.0f;
+		const bool transitionActive = topTransitionActive || bottomTransitionActive;
+
+		bool cutsceneFovActive;
+
+		if (transitionActive)
+		{
+			const bool topFadingIn = topTransitionActive && topTargetAlpha != 0;
+			const bool bottomFadingIn = bottomTransitionActive && bottomTargetAlpha != 0;
+			cutsceneFovActive = topFadingIn || bottomFadingIn;
+		}
+		else
+		{
+			cutsceneFovActive = m_letterboxState != 0;
+		}
+
+		m_effectiveFovFactor = cutsceneFovActive ? 1.0f : m_fovFactor;
 	}
 
 	std::unique_ptr<DllNotificationWatcher> m_gameWatcher;
