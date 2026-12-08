@@ -232,8 +232,6 @@ protected:
 				return;
 			}
 
-			Memory::WriteNOPs((uint8_t*)m_clientShellDllModule + 0x4B8AA, 2);
-
 			if (m_skipIntroVideos == true)
 			{
 				m_skipIntroVideosScanResult = Memory::PatternScan(m_clientShellDllModule, "A1 ?? ?? ?? ?? 68 ?? ?? ?? ?? FF 90 ?? ?? ?? ?? 83 C4 ?? 85 C0 0F 84");

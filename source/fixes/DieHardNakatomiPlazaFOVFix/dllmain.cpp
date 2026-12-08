@@ -1,356 +1,361 @@
-// Include necessary headers
-#include "stdafx.h"
-#include "helper.hpp"
+#include "..\..\common\FixBase.hpp"
 
-#include <spdlog/spdlog.h>
-#include <spdlog/sinks/basic_file_sink.h>
-#include <inipp/inipp.h>
-#include <safetyhook.hpp>
-#include <vector>
-#include <map>
-#include <windows.h>
-#include <psapi.h> // For GetModuleInformation
-#include <fstream>
-#include <filesystem>
-#include <cmath> // For atanf, tanf
-#include <unordered_set>
-#include <sstream>
-#include <cstring>
-#include <iomanip>
-#include <cstdint>
-#include <iostream>
-
-#define spdlog_confparse(var) spdlog::info("Config Parse: {}: {}", #var, var)
-
-HMODULE exeModule = GetModuleHandle(NULL);
-HMODULE thisModule;
-
-// Fix details
-std::string sFixName = "DieHardNakatomiPlazaFOVFix";
-std::string sFixVersion = "1.4.1";
-std::filesystem::path sFixPath;
-
-// Ini
-inipp::Ini<char> ini;
-std::string sConfigFile = sFixName + ".ini";
-
-// Logger
-std::shared_ptr<spdlog::logger> logger;
-std::string sLogFile = sFixName + ".log";
-std::filesystem::path sExePath;
-std::string sExeName;
-
-// Constants
-constexpr float fOldAspectRatio = 4.0f / 3.0f;
-constexpr float fTolerance = 0.000001f;
-constexpr float fDefaultCameraHFOV = 1.5707963705062866f; // Default HFOV in radians
-constexpr float fDefaultCameraVFOV = 1.1780972480773926f; // Default VFOV in radians
-constexpr float fZoomCameraHFOV = 0.4363323152065277f; // Zoom HFOV in radians
-constexpr float fZoomCameraVFOV = 0.3272492289543152f; // Zoom VFOV in radians
-constexpr float fMenuHFOV = 1.570000052f; // Menu HFOV in radians
-constexpr float fMenuVFOV = 1.169999957f; // Menu VFOV in radians
-
-// Ini variables
-bool bFixActive;
-int iCurrentResX;
-int iCurrentResY;
-float fFOVFactor;
-
-// Variables
-float fNewAspectRatio;
-float fAspectRatioScale;
-float fCurrentZoomCameraHFOV;
-float fCurrentZoomCameraVFOV;
-float fNewCameraHFOV;
-float fNewCameraVFOV;
-float fUnderwaterCheckValue;
-
-// Game detection
-enum class Game
+class DieHardNakatomiPlazaFix final : public FixBase
 {
-	DHNP,
-	Unknown
-};
-
-struct GameInfo
-{
-	std::string GameTitle;
-	std::string ExeName;
-};
-
-const std::map<Game, GameInfo> kGames = {
-	{Game::DHNP, {"Die Hard: Nakatomi Plaza", "Lithtech.exe"}},
-};
-
-const GameInfo* game = nullptr;
-Game eGameType = Game::Unknown;
-
-void Logging()
-{
-	// Get path to DLL
-	WCHAR dllPath[_MAX_PATH] = { 0 };
-	GetModuleFileNameW(thisModule, dllPath, MAX_PATH);
-	sFixPath = dllPath;
-	sFixPath = sFixPath.remove_filename();
-
-	// Get game name and exe path
-	WCHAR exePathW[_MAX_PATH] = { 0 };
-	GetModuleFileNameW(exeModule, exePathW, MAX_PATH);
-	sExePath = exePathW;
-	sExeName = sExePath.filename().string();
-	sExePath = sExePath.remove_filename();
-
-	// Spdlog initialization
-	try
-	{
-		logger = spdlog::basic_logger_st(sFixName.c_str(), sExePath.string() + "\\" + sLogFile, true);
-		spdlog::set_default_logger(logger);
-		spdlog::flush_on(spdlog::level::debug);
-		spdlog::set_level(spdlog::level::debug); // Enable debug level logging
-
-		spdlog::info("----------");
-		spdlog::info("{:s} v{:s} loaded.", sFixName.c_str(), sFixVersion.c_str());
-		spdlog::info("----------");
-		spdlog::info("Log file: {}", sExePath.string() + "\\" + sLogFile);
-		spdlog::info("----------");
-		spdlog::info("Module Name: {0:s}", sExeName.c_str());
-		spdlog::info("Module Path: {0:s}", sExePath.string());
-		spdlog::info("Module Address: 0x{0:X}", (uintptr_t)exeModule);
-		spdlog::info("----------");
-		spdlog::info("DLL has been successfully loaded.");
-	}
-	catch (const spdlog::spdlog_ex& ex)
-	{
-		AllocConsole();
-		FILE* dummy;
-		freopen_s(&dummy, "CONOUT$", "w", stdout);
-		std::cout << "Log initialization failed: " << ex.what() << std::endl;
-		FreeLibraryAndExitThread(thisModule, 1);
-	}
-}
-
-void Configuration()
-{
-	// Inipp initialization
-	std::ifstream iniFile(sFixPath.string() + "\\" + sConfigFile);
-	if (!iniFile)
-	{
-		AllocConsole();
-		FILE* dummy;
-		freopen_s(&dummy, "CONOUT$", "w", stdout);
-		std::cout << sFixName.c_str() << " v" << sFixVersion.c_str() << " loaded." << std::endl;
-		std::cout << "ERROR: Could not locate config file." << std::endl;
-		std::cout << "ERROR: Make sure " << sConfigFile.c_str() << " is located in " << sFixPath.string().c_str() << std::endl;
-		spdlog::shutdown();
-		FreeLibraryAndExitThread(thisModule, 1);
-	}
-	else
-	{
-		spdlog::info("Config file: {}", sFixPath.string() + "\\" + sConfigFile);
-		ini.parse(iniFile);
-	}
-
-	// Parse config
-	ini.strip_trailing_comments();
-	spdlog::info("----------");
-
-	// Load settings from ini
-	inipp::get_value(ini.sections["FOVFix"], "Enabled", bFixActive);
-	spdlog_confparse(bFixActive);
-
-	// Load resolution from ini
-	inipp::get_value(ini.sections["Settings"], "Width", iCurrentResX);
-	inipp::get_value(ini.sections["Settings"], "Height", iCurrentResY);
-	inipp::get_value(ini.sections["Settings"], "FOVFactor", fFOVFactor);
-	spdlog_confparse(iCurrentResX);
-	spdlog_confparse(iCurrentResY);
-	spdlog_confparse(fFOVFactor);
-
-	// If resolution not specified, use desktop resolution
-	if (iCurrentResX <= 0 || iCurrentResY <= 0)
-	{
-		spdlog::info("Resolution not specified in ini file. Using desktop resolution.");
-		// Implement Util::GetPhysicalDesktopDimensions() accordingly
-		auto desktopDimensions = Util::GetPhysicalDesktopDimensions();
-		iCurrentResX = desktopDimensions.first;
-		iCurrentResY = desktopDimensions.second;
-		spdlog_confparse(iCurrentResX);
-		spdlog_confparse(iCurrentResY);
-	}
-
-	spdlog::info("----------");
-}
-
-bool DetectGame()
-{
-	for (const auto& [type, info] : kGames)
-	{
-		if (Util::stringcmp_caseless(info.ExeName, sExeName))
+	public:
+		explicit DieHardNakatomiPlazaFix(HMODULE selfModule) : FixBase(selfModule)
 		{
-			spdlog::info("Detected game: {:s} ({:s})", info.GameTitle, sExeName);
-			spdlog::info("----------");
-			eGameType = type;
-			game = &info;
+			s_instance_ = this;
+		}
+
+		~DieHardNakatomiPlazaFix() override
+		{
+			if (s_instance_ == this)
+			{
+				s_instance_ = nullptr;
+			}
+		}
+
+	protected:
+		const char* FixName() const override
+		{
+			return "DieHardNakatomiPlazaFOVFix";
+		}
+
+		const char* FixVersion() const override
+		{
+			return "1.5.2";
+		}
+
+		const char* TargetName() const override
+		{
+			return "Die Hard: Nakatomi Plaza";
+		}
+
+		InitMode GetInitMode() const override
+		{
+			// return InitMode::Direct;
+			return InitMode::WorkerThread;
+			// return InitMode::ExportedOnly;
+		}
+
+		bool IsCompatibleExecutable(const std::string& exeName) const override
+		{
+			return Util::stringcmp_caseless(exeName, "lithtech.exe");
+		}
+
+		void ParseFixConfig(inipp::Ini<char>& ini) override
+		{
+			inipp::get_value(ini.sections["Settings"], "FOVFactor", m_fovFactor);
+			inipp::get_value(ini.sections["Settings"], "ZoomFactor", m_zoomFactor);
+			spdlog_confparse(m_fovFactor);
+			spdlog_confparse(m_zoomFactor);
+		}
+
+		void ApplyFix() override
+		{
+			InitializeDLL();
+
+			m_aspectRatioScanResult = Memory::PatternScan(m_clientShellDllModule, "D8 0D ?? ?? ?? ?? D9 5C 24 ?? D9 1C 24");
+			if (m_aspectRatioScanResult)
+			{
+				spdlog::info("Aspect Ratio Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_aspectRatioScanResult - (std::uint8_t*)m_clientShellDllModule);
+
+				m_aspectRatioAddress = Memory::GetPointerFromAddress(m_aspectRatioScanResult + 2, Memory::PointerMode::Absolute);
+			}
+			else
+			{
+				spdlog::info("Failed to locate aspect ratio instruction memory address.");
+				return;
+			}
+
+			m_resolutionScansResult = Memory::PatternScan(ExeModule(), "8B 48 ?? 89 0D ?? ?? ?? ?? 8B 48", m_clientShellDllModule, "C7 45 ?? ?? ?? ?? ?? C7 45 ?? ?? ?? ?? ?? C7 45 ?? ?? ?? ?? ?? E8",
+			"BF ?? ?? ?? ?? BE ?? ?? ?? ?? 89 BD");
+			if (Memory::AreAllSignaturesValid(m_resolutionScansResult) == true)
+			{
+				spdlog::info("Resolution Globals Scan: Address is {:s}+{:x}", ExeName().c_str(), m_resolutionScansResult[Globals] - (std::uint8_t*)ExeModule());
+				spdlog::info("Resolution Startup 1 Scan: Address is {:s}+{:x}", ExeName().c_str(), m_resolutionScansResult[Startup1] - (std::uint8_t*)ExeModule());
+				spdlog::info("Resolution Startup 2 Scan: Address is {:s}+{:x}", ExeName().c_str(), m_resolutionScansResult[Startup2] - (std::uint8_t*)ExeModule());
+
+				m_resolutionGlobalsHook = safetyhook::create_mid(m_resolutionScansResult[Globals], [](SafetyHookContext& ctx)
+				{
+					s_instance_->ResolutionMidHook(ctx);
+				});
+
+				GetAutoexecCfgResolution();
+				
+				Memory::WriteNOPs(m_resolutionScansResult[Startup1], 14);
+
+				m_resolutionStartup1Hook = safetyhook::create_mid(m_resolutionScansResult[Startup1], [](SafetyHookContext& ctx)
+				{
+					*reinterpret_cast<int*>(ctx.ebp - 0x14) = s_instance_->m_newResX;
+					*reinterpret_cast<int*>(ctx.ebp - 0x10) = s_instance_->m_newResY;
+				});
+
+				Memory::WriteNOPs(m_resolutionScansResult[Startup2], 10);
+
+				m_resolutionStartup2Hook = safetyhook::create_mid(m_resolutionScansResult[Startup2], [](SafetyHookContext& ctx)
+				{
+					ctx.edi = std::bit_cast<uintptr_t>(s_instance_->m_newResX);
+					ctx.esi = std::bit_cast<uintptr_t>(s_instance_->m_newResY);
+				});
+			}
+
+			m_cameraFOVScansResult = Memory::PatternScan(
+				ExeModule(), "8B 81 ?? ?? ?? ?? 89 45 ?? 8B 81 ?? ?? ?? ?? 89 45 ?? 74", "8B 81 ?? ?? ?? ?? 89 45 ?? 74",
+				m_clientShellDllModule, "D9 05 ?? ?? ?? ?? D9 1C 24 FF B6", "D8 3D ?? ?? ?? ?? 50",
+				"D9 05 ?? ?? ?? ?? D9 1C 24 FF 76", "D9 05 ?? ?? ?? ?? 83 C4 ?? A1");
+			if (Memory::AreAllSignaturesValid(m_cameraFOVScansResult) == true)
+			{
+				spdlog::info("General Camera HFOV Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_cameraFOVScansResult[GeneralHFOV] - (std::uint8_t*)ExeModule());
+				spdlog::info("General Camera VFOV Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_cameraFOVScansResult[GeneralVFOV] - (std::uint8_t*)ExeModule());
+				spdlog::info("Aim Camera HFOV Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[AimHFOV] - (std::uint8_t*)m_clientShellDllModule);
+				spdlog::info("Aim Camera VFOV Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[AimVFOV] - (std::uint8_t*)m_clientShellDllModule);
+				spdlog::info("Pause Menu Elements HFOV Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[PauseMenuHFOV] - (std::uint8_t*)m_clientShellDllModule);
+				spdlog::info("Pause Menu Elements VFOV Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[PauseMenuVFOV] - (std::uint8_t*)m_clientShellDllModule);
+
+				Memory::WriteNOPs(m_cameraFOVScansResult[GeneralHFOV], 6);
+
+				m_generalCameraHFOVHook = safetyhook::create_mid(m_cameraFOVScansResult[GeneralHFOV], [](SafetyHookContext& ctx)
+				{
+					bool bLetterboxActive{};
+
+					if (s_instance_->TryGetLetterboxState(bLetterboxActive))
+					{
+						s_instance_->m_effectiveFovFactor = bLetterboxActive ? 1.0f : s_instance_->m_fovFactor;
+					}
+
+					float& fCurrentCameraHFOV = Memory::ReadMem(ctx.ecx + 0x198);
+
+					s_instance_->m_newCameraHFOV = Maths::CalculateNewHFOV_RadBased(fCurrentCameraHFOV, s_instance_->m_aspectRatioScale, s_instance_->m_effectiveFovFactor);
+
+					ctx.eax = std::bit_cast<uintptr_t>(s_instance_->m_newCameraHFOV);
+				});
+
+				Memory::WriteNOPs(m_cameraFOVScansResult[GeneralVFOV], 6);
+
+				m_generalCameraVFOVHook = safetyhook::create_mid(m_cameraFOVScansResult[GeneralVFOV], [](SafetyHookContext& ctx)
+				{
+					bool bLetterboxActive{};
+
+					if (s_instance_->TryGetLetterboxState(bLetterboxActive))
+					{
+						s_instance_->m_effectiveFovFactor = bLetterboxActive ? 1.0f : s_instance_->m_fovFactor;
+					}
+
+					float& fCurrentCameraVFOV = Memory::ReadMem(ctx.ecx + 0x19C);
+
+					s_instance_->m_newCameraVFOV = Maths::CalculateNewVFOV_RadBased(fCurrentCameraVFOV * s_instance_->m_aspectRatioScale, s_instance_->m_effectiveFovFactor);
+
+					ctx.eax = std::bit_cast<uintptr_t>(s_instance_->m_newCameraVFOV);
+				});
+
+				m_newAimFOV = Maths::CalculateNewHFOV_RadBased(m_originalAimFOV, 1.0f, 1.0f / s_instance_->m_fovFactor / m_zoomFactor);
+
+				Memory::WriteNOPs(m_cameraFOVScansResult[AimHFOV], 6);
+
+				m_aimHFOVHook = safetyhook::create_mid(m_cameraFOVScansResult[AimHFOV], [](SafetyHookContext& ctx)
+				{						
+					FPU::FLD(s_instance_->m_newAimFOV);
+				});
+
+				Memory::WriteNOPs(m_cameraFOVScansResult[AimVFOV], 6);
+
+				m_aimVFOVHook = safetyhook::create_mid(m_cameraFOVScansResult[AimVFOV], [](SafetyHookContext& ctx)
+				{
+					FPU::FDIVR(s_instance_->m_newAimFOV);
+				});
+
+				Memory::WriteNOPs(m_cameraFOVScansResult[PauseMenuHFOV], 6);
+
+				m_pauseMenuHFOVHook = safetyhook::create_mid(m_cameraFOVScansResult[PauseMenuHFOV], [](SafetyHookContext& ctx)
+				{
+					s_instance_->m_newPauseMenuHFOV = Maths::CalculateNewHFOV_RadBased(s_instance_->m_originalMenuHFOV, 1.0f / s_instance_->m_aspectRatioScale, 1.0f / s_instance_->m_fovFactor);
+					FPU::FLD(s_instance_->m_newPauseMenuHFOV);
+				});
+
+				Memory::WriteNOPs(m_cameraFOVScansResult[PauseMenuVFOV], 6);
+
+				m_pauseMenuVFOVHook = safetyhook::create_mid(m_cameraFOVScansResult[PauseMenuVFOV], [](SafetyHookContext& ctx)
+				{
+					s_instance_->m_newPauseMenuVFOV = Maths::CalculateNewVFOV_RadBased(s_instance_->m_originalMenuVFOV / s_instance_->m_aspectRatioScale, 1.0f / s_instance_->m_fovFactor);
+					FPU::FLD(s_instance_->m_newPauseMenuVFOV);
+				});
+			}
+		}
+
+	private:
+		HMODULE m_clientShellDllModule = nullptr;
+		std::string m_clientShellDllModuleName = "";
+
+		static constexpr float m_oldAspectRatio = 4.0f / 3.0f;
+		static constexpr float m_originalAimFOV = 0.4363323152f;
+		static constexpr float m_originalMenuHFOV = 1.570000052f;
+		static constexpr float m_originalMenuVFOV = 1.169999957f;
+
+		std::vector<std::uint8_t*> m_resolutionScansResult{};
+		std::uint8_t* m_aspectRatioScanResult = nullptr;
+		std::vector<std::uint8_t*> m_cameraFOVScansResult{};
+		std::uint8_t* m_binkCopyScanResult = nullptr;
+
+		SafetyHookMid m_resolutionGlobalsHook{};
+		SafetyHookMid m_resolutionStartup1Hook{};
+		SafetyHookMid m_resolutionStartup2Hook{};
+		SafetyHookMid m_generalCameraHFOVHook{};
+		SafetyHookMid m_generalCameraVFOVHook{};
+		SafetyHookMid m_aimHFOVHook{};
+		SafetyHookMid m_aimVFOVHook{};
+		SafetyHookMid m_pauseMenuHFOVHook{};
+		SafetyHookMid m_pauseMenuVFOVHook{};
+
+		uintptr_t m_aspectRatioAddress = 0;
+		float m_newCameraHFOV = 0.0f;
+		float m_newCameraVFOV = 0.0f;
+		float m_fovFactor = 1.0f;
+		float m_effectiveFovFactor = 1.0f;
+		float m_newAimFOV = 0.0f;
+		float m_zoomFactor = 0.0f;
+		float m_newPauseMenuHFOV = 0.0f;
+		float m_newPauseMenuVFOV = 0.0f;
+
+		enum ResolutionInstructionsIndex
+		{
+			Globals,
+			Startup1,
+			Startup2
+		};
+
+		enum CameraFOVInstructionsIndex
+		{
+			GeneralHFOV,
+			GeneralVFOV,
+			AimHFOV,
+			AimVFOV,
+			PauseMenuHFOV,
+			PauseMenuVFOV
+		};
+
+		void ResolutionMidHook(SafetyHookContext & ctx)
+		{
+			m_newResX = Memory::ReadMem(ctx.eax + 0x4C);
+			m_newResY = Memory::ReadMem(ctx.eax + 0x50);
+			m_newAspectRatio = static_cast<float>(m_newResX) / static_cast<float>(m_newResY);
+			m_aspectRatioScale = s_instance_->m_newAspectRatio / m_oldAspectRatio;
+			m_newAspectRatio2 = 1 / (640.0f * m_aspectRatioScale);
+			Memory::Write(m_aspectRatioAddress, m_newAspectRatio2);
+		}
+
+		void InitializeDLL()
+		{
+			m_clientShellDllModule = Memory::GetHandle("cshell.dll");
+			m_clientShellDllModuleName = Memory::GetModuleName(m_clientShellDllModule);
+		}
+
+		bool TryGetLetterboxState(bool& state) const
+		{
+			if (!m_clientShellDllModule)
+			{
+				return false;
+			}
+
+			const auto cshellBase = reinterpret_cast<std::uintptr_t>(m_clientShellDllModule);
+			const auto interfaceObject = *reinterpret_cast<const std::uintptr_t*>(cshellBase + 0x7B448);
+
+			if (!interfaceObject)
+			{
+				return false;
+			}
+
+			state = *reinterpret_cast<const bool*>(interfaceObject + 0x265C4) != false;
+
 			return true;
 		}
-	}
 
-	spdlog::error("Failed to detect supported game, {:s} isn't supported by the fix.", sExeName);
-	return false;
-}
-
-static SafetyHookMid UnderwaterCheckInstructionHook{};
-static SafetyHookMid CameraHFOVInstructionHook{};
-static SafetyHookMid CameraVFOVInstructionHook{};
-
-void FOVFix()
-{
-	if (eGameType == Game::DHNP && bFixActive == true)
-	{
-		fNewAspectRatio = static_cast<float>(iCurrentResX) / static_cast<float>(iCurrentResY);
-
-		fAspectRatioScale = fNewAspectRatio / fOldAspectRatio;
-
-	    std::uint8_t* UnderwaterCheckInstructionScanResult = Memory::PatternScan(exeModule, "A3 ?? ?? ?? ?? 8B 46 ?? D9 05");
-		if (UnderwaterCheckInstructionScanResult)
+		void GetAutoexecCfgResolution()
 		{
-			spdlog::info("Underwater Check Instruction: Address is {:s}+{:x}", sExeName.c_str(), UnderwaterCheckInstructionScanResult - (std::uint8_t*)exeModule);			
+			char executablePath[MAX_PATH]{};
 
-			UnderwaterCheckInstructionHook = safetyhook::create_mid(UnderwaterCheckInstructionScanResult, [](SafetyHookContext& ctx)
+			if (!GetModuleFileNameA(nullptr, executablePath, static_cast<DWORD>(std::size(executablePath))))
 			{
-				fUnderwaterCheckValue = std::bit_cast<float>(ctx.eax);
-			});
-		}
-		else
-		{
-			spdlog::error("Failed to locate underwater check instruction memory address.");
-			return;
-		}
+				return;
+			}
 
-		std::uint8_t* CameraHFOVInstructionScanResult = Memory::PatternScan(exeModule, "8B 81 ?? ?? ?? ?? 89 45 ?? 8B 81 ?? ?? ?? ?? 89 45 ?? 74");
-		if (CameraHFOVInstructionScanResult)
-		{
-			spdlog::info("Camera HFOV Instruction: Address is {:s}+{:x}", sExeName.c_str(), CameraHFOVInstructionScanResult - (std::uint8_t*)exeModule);
+			const auto autoexecPath = std::filesystem::path(executablePath).parent_path() / "autoexec.cfg";
 
-			Memory::WriteNOPs(CameraHFOVInstructionScanResult, 6);			
+			std::ifstream file(autoexecPath);
 
-			CameraHFOVInstructionHook = safetyhook::create_mid(CameraHFOVInstructionScanResult, [](SafetyHookContext& ctx)
+			if (!file)
 			{
-				float& fCurrentCameraHFOV = Memory::ReadMem(ctx.ecx + 0x198);
+				spdlog::error("Failed to open {}", autoexecPath.string());
+				return;
+			}
 
-				float& fCurrentCameraVFOV = Memory::ReadMem(ctx.ecx + 0x19C);
+			int configWidth = 0;
+			int configHeight = 0;
 
-				if (fUnderwaterCheckValue == 1.0f) // Above water
-				{
-					if (Maths::isClose(fCurrentCameraHFOV, fDefaultCameraHFOV) && (Maths::isClose(fCurrentCameraVFOV, fDefaultCameraVFOV) || Maths::isClose(fCurrentCameraVFOV, fDefaultCameraVFOV / fAspectRatioScale)))
-					{
-						fNewCameraHFOV = Maths::CalculateNewHFOV_RadBased(fCurrentCameraHFOV, fAspectRatioScale, fFOVFactor);
-					}
-					else if (Maths::isClose(fCurrentCameraHFOV, fZoomCameraHFOV) && Maths::isClose(fCurrentCameraVFOV, fZoomCameraVFOV / fAspectRatioScale))
-					{
-						fNewCameraHFOV = Maths::CalculateNewHFOV_RadBased(fCurrentCameraHFOV, fAspectRatioScale);
-					}
-					else if (Maths::isClose(fCurrentCameraHFOV, fMenuHFOV) && Maths::isClose(fCurrentCameraVFOV, fMenuVFOV))
-					{
-						fNewCameraHFOV = fCurrentCameraHFOV;
-					}
-					else
-					{
-						fNewCameraHFOV = Maths::CalculateNewHFOV_RadBased(fCurrentCameraHFOV, fAspectRatioScale);
-					}
-				}
-				else if (fUnderwaterCheckValue == 0.007843137719f) // Underwater
-				{
-					fNewCameraHFOV = Maths::CalculateNewHFOV_RadBased(fCurrentCameraHFOV, fAspectRatioScale, fFOVFactor); // This is fine to do, since underwater the player can't zoom in with any of the weapons, so only the hipfire view is seen underwater
-				}
+			std::string line;
 
-				ctx.eax = std::bit_cast<uintptr_t>(fNewCameraHFOV);
-			});
-		}
-		else
-		{
-			spdlog::error("Failed to locate camera HFOV instruction memory address.");
-			return;
-		}
-		
-		std::uint8_t* CameraVFOVInstructionScanResult = Memory::PatternScan(exeModule, "8B 81 9C 01 00 00 89 45 C0");
-		if (CameraVFOVInstructionScanResult)
-		{
-			spdlog::info("Camera VFOV Instruction: Address is {:s}+{:x}", sExeName.c_str(), CameraVFOVInstructionScanResult - (std::uint8_t*)exeModule);
-
-			Memory::WriteNOPs(CameraVFOVInstructionScanResult, 6);			
-
-			CameraVFOVInstructionHook = safetyhook::create_mid(CameraVFOVInstructionScanResult, [](SafetyHookContext& ctx)
+			while (std::getline(file, line))
 			{
-				float& fCurrentCameraHFOV2 = Memory::ReadMem(ctx.ecx + 0x198);
+				std::istringstream parser(line);
 
-				float& fCurrentCameraVFOV2 = Memory::ReadMem(ctx.ecx + 0x19C);
+				std::string key;
+				std::string value;
 
-				if (fUnderwaterCheckValue == 1.0f) // Above water
+				if (!(parser >> std::quoted(key) >> std::quoted(value)))
 				{
-					if (Maths::isClose(fCurrentCameraHFOV2, fDefaultCameraHFOV) && (Maths::isClose(fCurrentCameraVFOV2, fDefaultCameraVFOV) || Maths::isClose(fCurrentCameraVFOV2, fDefaultCameraVFOV / fAspectRatioScale)))
-					{
-						fNewCameraVFOV = Maths::CalculateNewVFOV_RadBased(1.1780972480773926f, fFOVFactor);
-					}
-					else if (Maths::isClose(fCurrentCameraHFOV2, fZoomCameraHFOV) && Maths::isClose(fCurrentCameraVFOV2, fZoomCameraVFOV / fAspectRatioScale))
-					{
-						fNewCameraVFOV = Maths::CalculateNewVFOV_RadBased(fCurrentCameraVFOV2 * fAspectRatioScale);
-					}
-					else if (Maths::isClose(fCurrentCameraHFOV2, fMenuHFOV) && Maths::isClose(fCurrentCameraVFOV2, fMenuVFOV))
-					{
-						fNewCameraVFOV = fCurrentCameraVFOV2;
-					}
-					else
-					{
-						fNewCameraVFOV = fCurrentCameraVFOV2;
-					}
-				}
-				else if (fUnderwaterCheckValue == 0.007843137719f) // Underwater
-				{
-					fNewCameraVFOV = Maths::CalculateNewVFOV_RadBased(fCurrentCameraVFOV2 * fAspectRatioScale, fFOVFactor); // Underwater VFOVs (Since it's Vert- by default)
+					continue;
 				}
 
-				ctx.eax = std::bit_cast<uintptr_t>(fNewCameraVFOV);
-			});
+				if (Util::stringcmp_caseless(key, "screenwidth"))
+				{
+					configWidth = std::stoi(value);
+				}
+				else if (Util::stringcmp_caseless(key, "screenheight"))
+				{
+					configHeight = std::stoi(value);
+				}
+			}
+
+			if (configWidth <= 0 || configHeight <= 0)
+			{
+				spdlog::error("Could not read the resolution from autoexec.cfg.");
+				return;
+			}
+
+			m_newResX = configWidth;
+			m_newResY = configHeight;
 		}
-		else
-		{
-			spdlog::error("Failed to locate camera VFOV instruction memory address.");
-			return;
-		}		
-	}
-}
 
-DWORD __stdcall Main(void*)
-{
-	Logging();
-	Configuration();
-	if (DetectGame())
-	{
-		FOVFix();
-	}
-	return TRUE;
-}
+		inline static DieHardNakatomiPlazaFix* s_instance_ = nullptr;
+};
+
+static std::unique_ptr<DieHardNakatomiPlazaFix> g_fix;
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved)
 {
 	switch (ul_reason_for_call)
 	{
-	case DLL_PROCESS_ATTACH:
-	{
-		thisModule = hModule;
-		HANDLE mainHandle = CreateThread(NULL, 0, Main, 0, NULL, 0);
-		if (mainHandle)
+		case DLL_PROCESS_ATTACH:
 		{
-			SetThreadPriority(mainHandle, THREAD_PRIORITY_HIGHEST);
-			CloseHandle(mainHandle);
+			DisableThreadLibraryCalls(hModule);
+			g_fix = std::make_unique<DieHardNakatomiPlazaFix>(hModule);
+			g_fix->Start();
+			break;
 		}
-		break;
+
+		case DLL_PROCESS_DETACH:
+		{
+			g_fix->Shutdown();
+			g_fix.reset();
+			break;
+		}
+
+		case DLL_THREAD_ATTACH:
+		case DLL_THREAD_DETACH:
+		default:
+			break;
 	}
-	case DLL_THREAD_ATTACH:
-	case DLL_THREAD_DETACH:
-	case DLL_PROCESS_DETACH:
-		break;
-	}
+
 	return TRUE;
 }
