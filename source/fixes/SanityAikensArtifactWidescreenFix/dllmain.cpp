@@ -1,6 +1,8 @@
 #include "..\..\common\FixBase.hpp"
 #include "..\..\common\DllNotificationWatcher.cpp"
 #include <ddraw.h>
+#include <discord_rpc.h>
+#include <condition_variable>
 
 class SanityAikensArtifactFix final : public FixBase
 {
@@ -12,6 +14,8 @@ public:
 
 	~SanityAikensArtifactFix() override
 	{
+		ShutdownDiscordRichPresence();
+
 		if (m_gameWatcher)
 		{
 			m_gameWatcher->Stop();
@@ -32,7 +36,7 @@ protected:
 
 	const char* FixVersion() const override
 	{
-		return "1.8.5";
+		return "1.8.6";
 	}
 
 	const char* TargetName() const override
@@ -65,10 +69,12 @@ protected:
 		inipp::get_value(ini.sections["Settings"], "RunMultipleInstances", m_runMultipleInstances);
 		inipp::get_value(ini.sections["Settings"], "SkipIntroVideos", m_skipIntroVideos);
 		inipp::get_value(ini.sections["Settings"], "RemoveCutsceneBlackBars", m_removeCutsceneBlackBars);
+		inipp::get_value(ini.sections["Settings"], "EnableDiscordRichPresence", m_enableDiscordRichPresence);
 		spdlog_confparse(m_fovFactor);
 		spdlog_confparse(m_runMultipleInstances);
 		spdlog_confparse(m_skipIntroVideos);
 		spdlog_confparse(m_removeCutsceneBlackBars);
+		spdlog_confparse(m_enableDiscordRichPresence);
 	}
 
 	void ApplyFix() override
@@ -86,7 +92,7 @@ protected:
 					s_instance_->ResolutionMidHook(ctx);
 				});
 
-				m_binkVideoRectHook = safetyhook::create_mid(m_resolutionScansResult[BinkVideoRect], [](SafetyHookContext & ctx)
+				m_binkVideoRectHook = safetyhook::create_mid(m_resolutionScansResult[BinkVideoRect], [](SafetyHookContext& ctx)
 				{
 					const auto bink = *reinterpret_cast<std::uintptr_t*>(ctx.esi + 0x18);
 
@@ -222,7 +228,7 @@ protected:
 
 				// This fixes the camera clipping at far distances
 				m_cameraDrawDistanceHook = safetyhook::create_mid(m_cameraDrawDistanceScanResult, [](SafetyHookContext& ctx)
-				{					
+				{
 					ctx.ecx = std::bit_cast<uintptr_t>(m_newCameraDrawDistance);
 				});
 			}
@@ -230,6 +236,126 @@ protected:
 			{
 				spdlog::info("Failed to locate camera draw distance instruction memory address.");
 				return;
+			}
+
+			if (m_enableDiscordRichPresence == true)
+			{
+				m_playerResourcesUpdateScansResult = Memory::PatternScan(m_clientShellDllModule, "89 B1 ?? ?? ?? ?? 99", "8B 0D ?? ?? ?? ?? 53 55 8B 6C 24",
+				"8B 44 24 ?? 53 55 56 8B F1 57 8B C8");
+				if (Memory::AreAllSignaturesValid(m_playerResourcesUpdateScansResult) == true)
+				{
+					spdlog::info("Health Update Instruction 1: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_playerResourcesUpdateScansResult[Health1] - (std::uint8_t*)m_clientShellDllModule);
+					spdlog::info("Health Update Instruction 2: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_playerResourcesUpdateScansResult[Health2] - (std::uint8_t*)m_clientShellDllModule);
+					spdlog::info("Mana Update Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_playerResourcesUpdateScansResult[Mana] - (std::uint8_t*)m_clientShellDllModule);
+
+					m_healthUpdate1Hook = safetyhook::create_mid(m_playerResourcesUpdateScansResult[Health1] + 6, [](SafetyHookContext& ctx)
+					{
+						s_instance_->RequestDiscordPresenceUpdate();
+					});
+
+					m_healthUpdate2Hook = safetyhook::create_mid(m_playerResourcesUpdateScansResult[Health2] + 0x198, [](SafetyHookContext& ctx)
+					{
+						s_instance_->RequestDiscordPresenceUpdate();
+					});
+
+					m_manaSetterHook = safetyhook::create_mid(m_playerResourcesUpdateScansResult[Mana], [](SafetyHookContext& ctx)
+					{
+						if (ctx.ecx)
+						{
+							const auto previous = s_instance_->m_manaResourcePointer.exchange(ctx.ecx, std::memory_order_relaxed);
+
+							if (previous != ctx.ecx)
+							{
+								s_instance_->RequestDiscordPresenceUpdate();
+							}
+						}
+					});
+
+					m_manaSetterValueHook = safetyhook::create_mid(m_playerResourcesUpdateScansResult[Mana] + 0x46, [](SafetyHookContext& ctx)
+					{
+						s_instance_->RequestDiscordPresenceUpdate();
+					});
+				}
+
+				InitializeDiscordRichPresence();
+
+				m_shellManagerPointerScanResult = Memory::PatternScan(m_clientShellDllModule, "A1 ?? ?? ?? ?? 8B 80 ?? ?? ?? ?? 83 F8 ?? 74 ?? 83 F8 ?? 75 ?? 8B CE");
+				if (m_shellManagerPointerScanResult)
+				{
+					spdlog::info("Shell Manager Pointer Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_shellManagerPointerScanResult - reinterpret_cast<std::uint8_t*>(m_clientShellDllModule));
+
+					m_shellManagerPointer = Memory::GetPointerFromAddress(m_shellManagerPointerScanResult + 1, Memory::PointerMode::Absolute);
+				}
+				else
+				{
+					spdlog::error("Failed to locate shell manager pointer memory address.");
+					return;
+				}
+
+				m_levelNameScansResult = Memory::PatternScan(m_clientShellDllModule, "8B 30 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 8B 78 ?? A1 ?? ?? ?? ?? 8B 88 ?? ?? ?? ?? 8B 90 ?? ?? ?? ?? A1",
+				"8B 30 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 8B 78 ?? A1 ?? ?? ?? ?? 8B 88 ?? ?? ?? ?? 8B 90 ?? ?? ?? ?? 03 F9 8B 0D");
+				if (Memory::AreAllSignaturesValid(m_levelNameScansResult) == true)
+				{
+					spdlog::info("Singleplayer Level Name Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_levelNameScansResult[Singleplayer] - reinterpret_cast<std::uint8_t*>(m_clientShellDllModule));
+					spdlog::info("Multiplayer Level Name Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_levelNameScansResult[Multiplayer] - reinterpret_cast<std::uint8_t*>(m_clientShellDllModule));
+
+					m_singleplayerLevelNameHook = safetyhook::create_mid(m_levelNameScansResult[Singleplayer], [](SafetyHookContext& ctx)
+					{
+						s_instance_->CaptureSingleplayerLevelName(ctx);
+					});
+
+					m_multiplayerLevelNameHook = safetyhook::create_mid(m_levelNameScansResult[Multiplayer], [](SafetyHookContext& ctx)
+					{
+						s_instance_->CaptureMultiplayerLevelName(ctx);
+					});
+				}
+
+				m_multiplayerInfoScansResult = Memory::PatternScan(m_clientShellDllModule, "50 8D 4C 24 3C E8 ?? ?? ?? ?? 8D 4C 24 7C",
+				"50 8D 4C 24 ?? E8 ?? ?? ?? ?? 8D 4C 24 ?? C6 84 24 ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 44 24 ?? 8B 40");
+				if (Memory::AreAllSignaturesValid(m_multiplayerInfoScansResult))
+				{
+					spdlog::info("Multiplayer Nickname Instruction: Address is {:s}+{:x}",m_clientShellDllModuleName.c_str(), m_multiplayerInfoScansResult[Nickname] - reinterpret_cast<std::uint8_t*>(m_clientShellDllModule));
+					spdlog::info("Hosted Server Name Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_multiplayerInfoScansResult[ServerName] - reinterpret_cast<std::uint8_t*>(m_clientShellDllModule));
+
+					m_nicknameHook = safetyhook::create_mid(m_multiplayerInfoScansResult[Nickname], [](SafetyHookContext& ctx)
+					{
+						s_instance_->CaptureNickname(ctx);
+					});
+
+					m_serverNameHook = safetyhook::create_mid(m_multiplayerInfoScansResult[ServerName], [](SafetyHookContext& ctx)
+					{
+						s_instance_->CaptureServerName(ctx);
+					});
+				}
+
+				m_multiplayerPlayerCountScansResult = Memory::PatternScan(ExeModule(), "8B F1 C7 44 24 ?? ?? ?? ?? ?? 8B 7C 24", m_clientShellDllModule, "68 ?? ?? ?? ?? 8D 4C 24 ?? 89 84 24");
+				if (Memory::AreAllSignaturesValid(m_multiplayerPlayerCountScansResult) == true)
+				{
+					spdlog::info("Multiplayer Player Count Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_multiplayerPlayerCountScansResult[PlayerCount] - reinterpret_cast<std::uint8_t*>(ExeModule()));
+					spdlog::info("Maximum Player Count Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_multiplayerPlayerCountScansResult[MaxPlayerCount] - reinterpret_cast<std::uint8_t*>(m_clientShellDllModule));
+					
+					m_multiplayerPlayerCountHook = safetyhook::create_mid(m_multiplayerPlayerCountScansResult[PlayerCount], [](SafetyHookContext& ctx)
+					{
+						s_instance_->m_dplayDriverPointer.store(ctx.ecx, std::memory_order_relaxed);
+					});
+
+					m_maximumPlayerCountHook = safetyhook::create_mid(m_multiplayerPlayerCountScansResult[MaxPlayerCount], [](SafetyHookContext& ctx)
+					{
+						const auto maximumPlayers = static_cast<std::uint32_t>(ctx.eax);
+
+						if (maximumPlayers == 0 || maximumPlayers > 64)
+						{
+							return;
+						}
+
+						const auto previous = s_instance_->m_maximumPlayerCount.exchange(maximumPlayers, std::memory_order_relaxed);
+
+						if (previous != maximumPlayers)
+						{
+							s_instance_->RequestDiscordPresenceUpdate();
+						}
+					});
+				}
 			}
 
 			if (m_skipIntroVideos == true)
@@ -363,6 +489,7 @@ private:
 	bool m_runMultipleInstances = false;
 	bool m_skipIntroVideos = false;
 	bool m_removeCutsceneBlackBars = false;
+	bool m_enableDiscordRichPresence = false;
 
 	uint8_t m_letterboxState = 0;
 	uintptr_t g_interfaceManagerPointer = 0;
@@ -379,7 +506,7 @@ private:
 		if (s_instance_->g_interfaceManagerPointer)
 		{
 			s_instance_->GetInterfaceManagerAddress();
-		}			
+		}
 
 		if (s_instance_->g_interfaceManagerAddress)
 		{
@@ -399,12 +526,19 @@ private:
 	std::vector<std::uint8_t*> m_resolutionScansResult{};
 	std::vector<std::uint8_t*> m_cameraFOVScansResult{};
 	std::vector<std::uint8_t*> m_cutsceneBlackBarsScansResult{};
+	std::vector<std::uint8_t*> m_levelNameScansResult{};
+	std::vector<std::uint8_t*> m_playerResourcesUpdateScansResult{};
+	std::vector<std::uint8_t*> m_multiplayerInfoScansResult{};
+	std::vector<std::uint8_t*> m_multiplayerPlayerCountScansResult{};
 	std::uint8_t* m_skipIntroVideosScanResult = nullptr;
 	std::uint8_t* m_bitDepthCheckScanResult = nullptr;
 	std::uint8_t* m_multipleInstancesCheckScanResult = nullptr;
 	std::uint8_t* m_windowDrawScanResult = nullptr;
 	std::uint8_t* m_cameraDrawDistanceScanResult = nullptr;
 	std::uint8_t* m_interfaceManagerPointerScanResult = nullptr;
+	std::uint8_t* m_healthSetterScanResult = nullptr;
+	std::uint8_t* m_manaSetterFunctionScanResult = nullptr;
+	std::uint8_t* m_multiplayerPlayerCountScanResult = nullptr;
 
 	SafetyHookMid m_resolutionHook{};
 	SafetyHookMid m_binkVideoRectHook{};
@@ -414,6 +548,15 @@ private:
 	SafetyHookMid m_cameraHFOV2Hook{};
 	SafetyHookMid m_cameraVFOV2Hook{};
 	SafetyHookMid m_cameraDrawDistanceHook{};
+	SafetyHookMid m_singleplayerLevelNameHook{};
+	SafetyHookMid m_multiplayerLevelNameHook{};
+	SafetyHookMid m_nicknameHook{};
+	SafetyHookMid m_serverNameHook{};
+	SafetyHookMid m_multiplayerPlayerCountHook{};	
+	SafetyHookMid m_maximumPlayerCountHook{};
+
+	std::atomic_uint32_t m_maximumPlayerCount{ 0 };
+	std::atomic<std::uintptr_t> m_dplayDriverPointer{ 0 };
 
 	enum ResolutionInstructionsIndex
 	{
@@ -509,6 +652,634 @@ private:
 		}
 
 		m_effectiveFovFactor = cutsceneFovActive ? 1.0f : m_fovFactor;
+	}
+
+	enum class ShellState : std::int32_t
+	{
+		Null = 0,
+		Menu = 1,
+		Base = 2,
+		SinglePlay = 3,
+		MultiPlay = 4
+	};
+
+	enum LevelNamesScansIndexes
+	{
+		Singleplayer,
+		Multiplayer
+	};
+
+	enum PlayerResourcesUpdateScansIndexes
+	{
+		Health1,
+		Health2,
+		Mana
+	};
+
+	enum MultiplayerInfoScansIndexes
+	{
+		Nickname,
+		ServerName
+	};
+
+	enum MultiplayerPlayerCountScansIndexes
+	{
+		PlayerCount,
+		MaxPlayerCount
+	};
+
+	std::mutex m_multiplayerInfoMutex;
+	std::string m_currentNickname;
+	std::string m_currentServerName;
+
+	struct MultiplayerInfo
+	{
+		std::string nickname;
+		std::string serverName;
+	};
+
+	MultiplayerInfo GetMultiplayerInfo()
+	{
+		std::scoped_lock lock(m_multiplayerInfoMutex);
+
+		return
+		{
+			m_currentNickname,
+			m_currentServerName
+		};
+	}
+
+	static constexpr const char* m_discordApplicationId = "1580256507767947286";
+
+	static constexpr const char* m_discordLargeImageKey = "sanity";
+
+	std::uint8_t* m_shellManagerPointerScanResult = nullptr;
+
+	std::uintptr_t m_shellManagerPointer = 0;
+
+	SafetyHookMid m_healthUpdate1Hook{};
+	SafetyHookMid m_healthUpdate2Hook{};
+	SafetyHookMid m_manaSetterHook{};
+	SafetyHookMid m_manaSetterValueHook{};
+
+	std::atomic<std::uintptr_t> m_manaResourcePointer{ 0 };
+
+	std::atomic_bool m_discordRunning = false;
+	std::atomic_bool m_discordInitialized = false;
+	std::thread m_discordThread;
+
+	std::mutex m_levelNameMutex;
+	std::string m_currentLevelName;
+
+	std::int64_t m_discordStartTimestamp = 0;
+
+	void CaptureSingleplayerLevelName(const SafetyHookContext& ctx)
+	{
+		if (!ctx.esp)
+		{
+			return;
+		}
+
+		const auto levelNamePointer = *reinterpret_cast<const std::uintptr_t*>(ctx.esp + 0x1C);
+
+		if (!levelNamePointer)
+		{
+			return;
+		}
+
+		const auto* levelName = reinterpret_cast<const char*>(levelNamePointer);
+
+		if (!levelName || levelName[0] == '\0')
+		{
+			return;
+		}
+
+		std::string mapName = levelName;
+
+		const auto separator = mapName.find_last_of("\\/");
+		if (separator != std::string::npos)
+		{
+			mapName.erase(0, separator + 1);
+		}
+
+		const auto extension = mapName.find_last_of('.');
+		if (extension != std::string::npos)
+		{
+			mapName.erase(extension);
+		}
+
+		std::scoped_lock lock(m_levelNameMutex);
+
+		if (m_currentLevelName != mapName)
+		{
+			m_currentLevelName = mapName;
+			RequestDiscordPresenceUpdate();
+		}
+	}
+
+	void CaptureMultiplayerLevelName(const SafetyHookContext& ctx)
+	{
+		if (!ctx.esp)
+		{
+			return;
+		}
+
+		const auto levelNamePointer = *reinterpret_cast<const std::uintptr_t*>(ctx.esp + 0x04);
+
+		if (!levelNamePointer)
+		{
+			return;
+		}
+
+		const auto* levelName = reinterpret_cast<const char*>(levelNamePointer);
+
+		if (!levelName || levelName[0] == '\0')
+		{
+			return;
+		}
+
+		std::string mapName = levelName;
+
+		const auto separator = mapName.find_last_of("\\/");
+		if (separator != std::string::npos)
+		{
+			mapName.erase(0, separator + 1);
+		}
+
+		const auto extension = mapName.find_last_of('.');
+		if (extension != std::string::npos)
+		{
+			mapName.erase(extension);
+		}
+
+		std::scoped_lock lock(m_levelNameMutex);
+
+		if (m_currentLevelName != mapName)
+		{
+			m_currentLevelName = mapName;
+			RequestDiscordPresenceUpdate();
+		}
+	}
+
+	static const char* GetGameString(const std::uintptr_t stringObject) noexcept
+	{
+		if (!stringObject)
+		{
+			return nullptr;
+		}
+
+		const auto textPointer = *reinterpret_cast<const std::uintptr_t*>(stringObject);
+
+		if (!textPointer)
+		{
+			return nullptr;
+		}
+
+		return reinterpret_cast<const char*>(textPointer);
+	}
+
+	void CaptureNickname(const SafetyHookContext& ctx)
+	{
+		const char* const nickname = GetGameString(ctx.eax);
+
+		if (!nickname || nickname[0] == '\0')
+		{
+			return;
+		}
+
+		bool changed = false;
+		std::string capturedNickname;
+
+		{
+			std::scoped_lock lock(m_multiplayerInfoMutex);
+
+			if (m_currentNickname != nickname)
+			{
+				m_currentNickname = nickname;
+				capturedNickname = m_currentNickname;
+				changed = true;
+			}
+		}
+
+		if (changed)
+		{
+			RequestDiscordPresenceUpdate();
+		}
+	}
+
+	void CaptureServerName(const SafetyHookContext& ctx)
+	{
+		const char* const serverName = GetGameString(ctx.eax);
+
+		if (!serverName || serverName[0] == '\0')
+		{
+			return;
+		}
+
+		bool changed = false;
+		std::string capturedServerName;
+
+		{
+			std::scoped_lock lock(m_multiplayerInfoMutex);
+
+			if (m_currentServerName != serverName)
+			{
+				m_currentServerName = serverName;
+				capturedServerName = m_currentServerName;
+				changed = true;
+			}
+		}
+
+		if (changed)
+		{
+			RequestDiscordPresenceUpdate();
+		}
+	}
+
+	ShellState GetShellState() const noexcept
+	{
+		if (!m_shellManagerPointer)
+		{
+			return ShellState::Null;
+		}
+
+		const auto shellManager =
+			*reinterpret_cast<const std::uintptr_t*>(
+				m_shellManagerPointer);
+
+		if (!shellManager)
+		{
+			return ShellState::Null;
+		}
+
+		const auto state = *reinterpret_cast<const std::int32_t*>(shellManager + 0x18C);
+
+		if (state < static_cast<std::int32_t>(ShellState::Null) || state > static_cast<std::int32_t>(ShellState::MultiPlay))
+		{
+			return ShellState::Null;
+		}
+
+		return static_cast<ShellState>(state);
+	}
+
+	std::string GetCurrentLevelName()
+	{
+		std::scoped_lock lock(m_levelNameMutex);
+		return m_currentLevelName;
+	}
+
+	bool ReadResourceValues(std::uintptr_t resource, std::int32_t& current, std::int32_t& maximum) const noexcept
+	{
+		if (!resource)
+		{
+			return false;
+		}
+
+		current = Memory::ReadMem(resource + 0x94);
+		maximum = Memory::ReadMem(resource + 0x98);
+
+		return true;
+	}
+
+	mutable std::atomic_bool m_hasPlayerHealthInitialized{ false };
+
+	std::string GetPlayerResourceStatus() const
+	{
+		std::string status;
+
+		if (m_clientShellDllModule)
+		{
+			const auto playerPointerAddress = reinterpret_cast<std::uintptr_t>(m_clientShellDllModule) + 0xF934C;
+
+			const std::uintptr_t player = Memory::ReadMem(playerPointerAddress);
+			std::int32_t currentHealth = 0;
+			std::int32_t maxHealth = 0;			
+
+			if (player && ReadResourceValues(player + 0x1AC, currentHealth, maxHealth) && maxHealth > 0)
+			{
+				if (currentHealth > 0)
+				{
+					m_hasPlayerHealthInitialized.store(true, std::memory_order_relaxed);
+				}
+
+				if (m_hasPlayerHealthInitialized.load(std::memory_order_relaxed))
+				{
+					status = "Health: " + std::to_string(currentHealth) + "/" + std::to_string(maxHealth);
+				}
+			}
+		}
+
+		const auto manaResource = m_manaResourcePointer.load(std::memory_order_relaxed);
+		std::int32_t currentMana = 0;
+		std::int32_t maxMana = 0;
+
+		if (ReadResourceValues(manaResource, currentMana, maxMana))
+		{
+			if (!status.empty())
+			{
+				status += " | ";
+			}
+
+			status += "Mana: " + std::to_string(currentMana) + "/" + std::to_string(maxMana);
+		}
+
+		return status;
+	}
+
+	bool GetCurrentMultiplayerPlayerCount(std::uint32_t& currentPlayers) const noexcept
+	{
+		const auto driver = m_dplayDriverPointer.load(std::memory_order_relaxed);
+
+		if (!driver)
+		{
+			return false;
+		}
+
+		const auto playerArray = Memory::ReadMem(driver + 0x1174);
+
+		const std::uint32_t remotePlayers = Memory::ReadMem(driver + 0x1178);
+
+		if (remotePlayers > 63)
+		{
+			return false;
+		}
+
+		if (remotePlayers > 0 && !playerArray)
+		{
+			return false;
+		}
+
+		currentPlayers = remotePlayers + 1;
+		return true;
+	}
+
+	std::mutex m_discordWakeMutex;
+	std::condition_variable m_discordWakeCondition;
+	std::atomic_bool m_presenceDirty{ true };
+
+	void RequestDiscordPresenceUpdate()
+	{
+		{
+			std::lock_guard lock(m_discordWakeMutex);
+			m_presenceDirty.store(true, std::memory_order_relaxed);
+		}
+
+		m_discordWakeCondition.notify_one();
+	}
+
+	static void DiscordReadyCallback(const DiscordUser* user)
+	{
+		if (!user)
+		{
+			return;
+		}
+
+		spdlog::info("Discord Rich Presence connected as {:s}.", user->username ? user->username : "Unknown user");
+	}
+
+	static void DiscordDisconnectedCallback(int errorCode, const char* message)
+	{
+		spdlog::warn("Discord Rich Presence disconnected. Error: {:d}, message: {:s}", errorCode, message ? message : "No message");
+	}
+
+	static void DiscordErrorCallback(int errorCode, const char* message)
+	{
+		spdlog::error("Discord Rich Presence error. Error: {:d}, message: {:s}", errorCode, message ? message : "No message");
+	}
+
+	void InitializeDiscordRichPresence()
+	{
+		if (m_discordInitialized.exchange(true))
+		{
+			return;
+		}
+
+		if (std::strcmp(m_discordApplicationId, "REPLACE_WITH_YOUR_DISCORD_APPLICATION_ID") == 0)
+		{
+			spdlog::warn("Discord Rich Presence is disabled because no application ID has been configured.");
+			m_discordInitialized = false;
+			return;
+		}
+
+		DiscordEventHandlers handlers{};
+		handlers.ready = &DiscordReadyCallback;
+		handlers.disconnected = &DiscordDisconnectedCallback;
+		handlers.errored = &DiscordErrorCallback;
+
+		Discord_Initialize(m_discordApplicationId, &handlers, 0, nullptr);
+
+		m_discordStartTimestamp = static_cast<std::int64_t>(std::time(nullptr));
+
+		m_discordRunning = true;
+
+		m_discordThread = std::thread([this]()
+		{
+			DiscordThread();
+		});
+
+		spdlog::info("Discord Rich Presence initialized.");
+	}
+
+	void DiscordThread()
+	{
+		ShellState lastShellState = ShellState::Null;
+		ShellState lastGameplayMode = ShellState::Null;
+		std::uint32_t lastPlayerCount = std::numeric_limits<std::uint32_t>::max();
+
+		while (m_discordRunning.load())
+		{
+			Discord_RunCallbacks();
+
+			const ShellState currentShellState = GetShellState();
+
+			const bool isGameplayMode = currentShellState == ShellState::SinglePlay || currentShellState == ShellState::MultiPlay;
+
+			if (isGameplayMode && currentShellState != lastGameplayMode)
+			{
+				lastGameplayMode = currentShellState;
+				m_discordStartTimestamp = static_cast<std::int64_t>(std::time(nullptr));
+				m_presenceDirty.store(true, std::memory_order_relaxed);
+			}
+
+			if (currentShellState != lastShellState)
+			{
+				lastShellState = currentShellState;
+
+				m_presenceDirty.store(true, std::memory_order_relaxed);
+			}
+
+			if (currentShellState == ShellState::MultiPlay)
+			{
+				std::uint32_t currentPlayerCount = 0;
+
+				if (GetCurrentMultiplayerPlayerCount(currentPlayerCount) && currentPlayerCount != lastPlayerCount)
+				{
+					lastPlayerCount = currentPlayerCount;
+					m_presenceDirty.store(true, std::memory_order_relaxed);
+				}
+			}
+			else
+			{
+				lastPlayerCount = std::numeric_limits<std::uint32_t>::max();
+			}
+
+			if (m_presenceDirty.exchange(false, std::memory_order_relaxed))
+			{
+				UpdateDiscordPresence();
+			}
+
+			std::unique_lock lock(m_discordWakeMutex);
+
+			m_discordWakeCondition.wait_for(lock, std::chrono::milliseconds(500), [this]()
+			{
+				return !m_discordRunning.load() || m_presenceDirty.load(std::memory_order_relaxed);
+			});
+		}
+	}
+
+	void UpdateDiscordPresence()
+	{
+		if (!m_discordInitialized.load())
+		{
+			return;
+		}
+
+		const ShellState shellState = GetShellState();
+		const std::string levelName = GetCurrentLevelName();
+
+		DiscordRichPresence presence{};
+		presence.startTimestamp = m_discordStartTimestamp;
+		presence.largeImageKey = m_discordLargeImageKey;
+		presence.largeImageText = "Sanity: Aiken's Artifact";
+		presence.instance = 0;
+
+		std::string presenceState;
+
+		switch (shellState)
+		{
+			case ShellState::SinglePlay:
+			{
+				presence.details = "Playing singleplayer";
+
+				if (!levelName.empty())
+				{
+					presenceState = "Level: " + levelName;
+				}
+
+				break;
+			}
+
+			case ShellState::MultiPlay:
+			{
+				const MultiplayerInfo multiplayerInfo = GetMultiplayerInfo();
+
+				presence.details = "Playing multiplayer";
+
+				std::uint32_t currentPlayers = 1;
+
+				GetCurrentMultiplayerPlayerCount(currentPlayers);
+
+				const std::uint32_t maximumPlayers = m_maximumPlayerCount.load(std::memory_order_relaxed);
+
+				if (!multiplayerInfo.serverName.empty())
+				{
+					presenceState = "Servername: " + multiplayerInfo.serverName;
+				}
+				else
+				{
+					presenceState = "Servername: Unknown";
+				}
+
+				presenceState += " (" + std::to_string(currentPlayers);
+
+				if (maximumPlayers > 0 && currentPlayers <= maximumPlayers)
+				{
+					presenceState += "/" + std::to_string(maximumPlayers);
+				}
+
+				presenceState += " players)";
+
+				if (!levelName.empty())
+				{
+					presenceState += " | Map: " + levelName;
+				}
+
+				if (!multiplayerInfo.nickname.empty())
+				{
+					presenceState += " | Nickname: " + multiplayerInfo.nickname;
+				}
+
+				break;
+
+			}
+
+			case ShellState::Menu:
+			{
+				presence.details = "In the menus";
+				presenceState = levelName.empty() ? "Main menu" : "Game paused";
+				break;
+			}
+
+			case ShellState::Base:
+			{
+				presence.details = "Loading";
+				presenceState = levelName;
+				break;
+			}
+
+			case ShellState::Null:
+			default:
+			{
+				presence.details = "Starting the game";
+				break;
+			}
+		}
+
+		if (shellState == ShellState::SinglePlay || shellState == ShellState::MultiPlay)
+		{
+			const std::string resourceStatus =
+				GetPlayerResourceStatus();
+
+			if (!resourceStatus.empty())
+			{
+				if (!presenceState.empty())
+				{
+					presenceState += " | ";
+				}
+
+				presenceState += resourceStatus;
+			}
+		}
+
+		constexpr std::size_t maximumStateLength = 127;
+
+		if (presenceState.size() > maximumStateLength)
+		{
+			presenceState.resize(maximumStateLength);
+		}
+
+		presence.state = presenceState.empty() ? nullptr : presenceState.c_str();
+
+		Discord_UpdatePresence(&presence);
+	}
+
+	void ShutdownDiscordRichPresence()
+	{
+		m_discordRunning = false;
+		m_discordWakeCondition.notify_all();
+
+		if (m_discordThread.joinable())
+		{
+			m_discordThread.join();
+		}
+
+		if (m_discordInitialized.exchange(false))
+		{
+			Discord_ClearPresence();
+			Discord_Shutdown();
+
+			spdlog::info("Discord Rich Presence shut down.");
+		}
 	}
 
 	std::unique_ptr<DllNotificationWatcher> m_gameWatcher;
