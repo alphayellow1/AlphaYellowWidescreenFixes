@@ -1210,7 +1210,6 @@ private:
 				}
 
 				break;
-
 			}
 
 			case ShellState::Menu:
