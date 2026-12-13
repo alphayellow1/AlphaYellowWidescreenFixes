@@ -36,7 +36,7 @@ protected:
 
 	const char* FixVersion() const override
 	{
-		return "1.8.6";
+		return "1.8.7";
 	}
 
 	const char* TargetName() const override
@@ -577,12 +577,6 @@ private:
 		SplashScreen
 	};
 
-	enum CameraDrawDistanceInstructionsIndex
-	{
-		DrawDistance,
-		BlackFog
-	};
-
 	void ResolutionMidHook(SafetyHookContext& ctx)
 	{
 		m_newResX = Memory::ReadMem(ctx.eax + 0x34);
@@ -651,7 +645,18 @@ private:
 			cutsceneFovActive = m_letterboxState != 0;
 		}
 
-		m_effectiveFovFactor = cutsceneFovActive ? 1.0f : m_fovFactor;
+		const auto phoneState = *reinterpret_cast<const std::uint32_t*>(g_interfaceManagerAddress + 0x728);
+
+		const bool phoneCallActive = phoneState == 1;
+
+		if (cutsceneFovActive || phoneCallActive)
+		{
+			m_effectiveFovFactor = 1.0f;
+		}
+		else
+		{
+			m_effectiveFovFactor = m_fovFactor;
+		}
 	}
 
 	enum class ShellState : std::int32_t
