@@ -24,7 +24,7 @@ protected:
 
 	const char* FixVersion() const override
 	{
-		return "1.6";
+		return "1.6.1";
 	}
 
 	const char* TargetName() const override
@@ -73,14 +73,26 @@ protected:
 		InitializeDLL();
 
 		m_cameraFOVScansResult = Memory::PatternScan(m_clientShellDllModule, "8B 4C 24 ?? 8B 54 24 ?? 51 52", "D8 1D ?? ?? ?? ?? DF E0 F6 C4 ?? 75 ?? D9 44 24 ?? D8 64 24",
-		"C7 44 24 ?? ?? ?? ?? ?? 88 9E", "8B 4C 24 ?? 8B 96 ?? ?? ?? ?? D8 4C 24", ExeModule(), "C3 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 8b 4C 24 ?? 85 C9 0F 84");
+		"C7 44 24 ?? ?? ?? ?? ?? 88 9E", "8B 4C 24 ?? 8B 96 ?? ?? ?? ?? D8 4C 24", "51 52 50 FF 97 ?? ?? ?? ?? 83 C4", "0F 84 ?? ?? ?? ?? 8B 96 ?? ?? ?? ?? 8D 44 24", "DA 74 24 ?? D9 44 24 ?? D8 D9 DF E0 F6 C4 ?? 75",
+		"DA 74 24 ?? D9 44 24 ?? D8 D9 DF E0 F6 C4 ?? 74", "D8 4C 24 ?? DA 74 24 ?? 8A 44 24", "0F 85 ?? ?? ?? ?? 8D 44 24 ?? 8D 4C 24", "D8 8E ?? ?? ?? ?? DA 74 24", "D8 8E ?? ?? ?? ?? D8 25", "D8 25 ?? ?? ?? ?? DA 74 24", "D8 0D ?? ?? ?? ?? D9 86 ?? ?? ?? ?? D8 1D",
+		ExeModule(), "C3 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 8b 4C 24 ?? 85 C9 0F 84");
 		if (Memory::AreAllSignaturesValid(m_cameraFOVScansResult) == true)
 		{
 			spdlog::info("Camera FOV Instruction 1: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[Initial] - (std::uint8_t*)m_clientShellDllModule);
 			spdlog::info("Zoom Camera FOV Instruction 1: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[Zoom1] - (std::uint8_t*)m_clientShellDllModule);
 			spdlog::info("Zoom Camera FOV Instruction 2: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[Zoom2] - (std::uint8_t*)m_clientShellDllModule);
 			spdlog::info("Sniper Camera FOV Update Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[SniperUpdate] - (std::uint8_t*)m_clientShellDllModule);
-			spdlog::info("Sniper Camera Getter FOV Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_cameraFOVScansResult[SniperGetter] - (std::uint8_t*)ExeModule());
+			spdlog::info("Underwater Camera FOV Update Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[Underwater] - (std::uint8_t*)m_clientShellDllModule);
+			spdlog::info("Underwater Camera VFOV Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[UnderwaterVFOV] - (std::uint8_t*)m_clientShellDllModule);
+			spdlog::info("Underwater Camera HFOV Upper Threshold Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[UnderwaterHighThreshold] - (std::uint8_t*)m_clientShellDllModule);
+			spdlog::info("Underwater Camera HFOV Lower Threshold Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[UnderwaterLowThreshold] - (std::uint8_t*)m_clientShellDllModule);
+			spdlog::info("Underwater Camera Zoom Baseline Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[UnderwaterZoomBaseline] - (std::uint8_t*)m_clientShellDllModule);
+			spdlog::info("Underwater Sniper Zoom Check Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[UnderwaterZoomCheck] - (std::uint8_t*)m_clientShellDllModule);
+			spdlog::info("Underwater Camera Zoom Upper Threshold Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[UnderwaterZoomHighThreshold] - (std::uint8_t*)m_clientShellDllModule);
+			spdlog::info("Underwater Camera Zoom Lower Threshold Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[UnderwaterZoomLowThreshold] - (std::uint8_t*)m_clientShellDllModule);
+			spdlog::info("Underwater Camera Zoom Lower Threshold Restore Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[UnderwaterZoomLowThresholdRestore] - (std::uint8_t*)m_clientShellDllModule);
+			spdlog::info("Underwater Camera Zoom Speed Instruction: Address is {:s}+{:x}", m_clientShellDllModuleName.c_str(), m_cameraFOVScansResult[UnderwaterZoomSpeed] - (std::uint8_t*)m_clientShellDllModule);
+			spdlog::info("Camera FOV Getter Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_cameraFOVScansResult[FOVGetter] - (std::uint8_t*)ExeModule());
 
 			Memory::WriteNOPs(m_cameraFOVScansResult[Initial], 8);
 
@@ -106,7 +118,8 @@ protected:
 
 			m_sniperCameraFOVHook = safetyhook::create_mid(m_cameraFOVScansResult[SniperUpdate] + 26, [](SafetyHookContext& ctx)
 			{
-				const float currentHFOV = std::bit_cast<float>(static_cast<std::uint32_t>(ctx.ecx));					
+				const float currentHFOV = std::bit_cast<float>(static_cast<std::uint32_t>(ctx.ecx));
+				s_instance_->m_currentSniperRawHFOV = currentHFOV;
 				const float newHFOV = Maths::CalculateNewHFOV_RadBased(currentHFOV, s_instance_->m_aspectRatioScale, s_instance_->m_fovFactor);
 				const float originalVFOV = currentHFOV / s_instance_->m_oldAspectRatio;				
 				const float newVFOV = Maths::CalculateNewVFOV_RadBased(originalVFOV, s_instance_->m_fovFactor);
@@ -115,11 +128,164 @@ protected:
 				ctx.eax = std::bit_cast<std::uint32_t>(newVFOV);
 			});
 
-			m_sniperCameraFOVGetterHook = safetyhook::create_mid(m_cameraFOVScansResult[SniperGetter], [](SafetyHookContext& ctx)
+			m_underwaterCameraFOVHook = safetyhook::create_mid(m_cameraFOVScansResult[Underwater], [](SafetyHookContext& ctx)
+			{
+				const float currentHFOV = std::bit_cast<float>(static_cast<uint32_t>(ctx.edx));
+				const float currentVFOV = std::bit_cast<float>(static_cast<uint32_t>(ctx.ecx));
+				const float newHFOV = Maths::CalculateNewHFOV_RadBased(currentHFOV, s_instance_->m_aspectRatioScale, s_instance_->m_fovFactor);
+				const float newVFOV = Maths::CalculateNewVFOV_RadBased(currentVFOV, s_instance_->m_fovFactor);
+
+				ctx.edx = std::bit_cast<uint32_t>(newHFOV);
+				ctx.ecx = std::bit_cast<uint32_t>(newVFOV);
+			});
+
+			m_underwaterVFOVHook = safetyhook::create_mid(m_cameraFOVScansResult[UnderwaterVFOV], [](SafetyHookContext& ctx)
+			{
+				const float currentVFOV = Memory::ReadMem(ctx.esp + 0xC);
+				const float correctedVFOV = currentVFOV * s_instance_->m_aspectRatioScale;
+				Memory::Write(ctx.esp + 0xC, correctedVFOV);
+			});
+
+			m_underwaterUpperThresholdHook = safetyhook::create_mid(m_cameraFOVScansResult[UnderwaterHighThreshold], [](SafetyHookContext& ctx)
+			{
+				if (s_instance_->m_underwaterHFOVModified)
+				{
+					Memory::Write(ctx.esi + 0x140, s_instance_->m_originalUnderwaterHFOV);
+					s_instance_->m_underwaterHFOVModified = false;
+				}
+
+				const int correctedWidth = static_cast<int>(s_instance_->m_newResY * s_instance_->m_oldAspectRatio);
+
+				Memory::Write(ctx.esp + 0x20, correctedWidth);
+			});
+
+			m_underwaterLowerThresholdHook = safetyhook::create_mid(m_cameraFOVScansResult[UnderwaterLowThreshold], [](SafetyHookContext& ctx)
+			{
+				const uintptr_t amplitudeAddress = reinterpret_cast<uintptr_t>(s_instance_->m_clientShellDllModule) + 0x55094;
+				Memory::Write(amplitudeAddress, 40.0f);
+				const int correctedWidth = static_cast<int>(s_instance_->m_newResY * s_instance_->m_oldAspectRatio);
+				Memory::Write(ctx.esp + 0x20, correctedWidth);
+			});
+
+			m_underwaterZoomBaselineHook = safetyhook::create_mid(m_cameraFOVScansResult[UnderwaterZoomBaseline], [](SafetyHookContext& ctx)
+			{
+				const bool sniperZoomActive = *reinterpret_cast<std::uint8_t*>(ctx.esi + 0x144) != 0;
+
+				if (!sniperZoomActive)
+				{
+					return;
+				}
+
+				const float sniperHFOV = s_instance_->GetUnderwaterSniperHFOV();
+
+				if (!std::isfinite(sniperHFOV) || sniperHFOV <= 0.0f)
+				{
+					return;
+				}
+
+				Memory::Write(ctx.esp + 0x20, sniperHFOV);
+			});
+
+			Memory::WriteNOPs(m_cameraFOVScansResult[UnderwaterZoomCheck], 6);
+
+			m_underwaterUpperZoomThresholdHook = safetyhook::create_mid(m_cameraFOVScansResult[UnderwaterZoomHighThreshold], [](SafetyHookContext& ctx)
+			{
+				if (*reinterpret_cast<std::uint8_t*>(ctx.esi + 0x144) == 0)
+				{
+					return;
+				}
+
+				const float sniperHFOV = s_instance_->GetUnderwaterSniperHFOV();
+
+				if (!std::isfinite(sniperHFOV) || sniperHFOV <= 0.0f)
+				{
+					return;
+				}
+
+				s_instance_->m_originalUnderwaterHFOV = Memory::ReadMem(ctx.esi + 0x140);
+
+				s_instance_->m_underwaterHFOVModified = true;
+
+				Memory::Write(ctx.esi + 0x140, sniperHFOV);
+			});
+
+			m_underwaterLowerZoomThresholdHook = safetyhook::create_mid(m_cameraFOVScansResult[UnderwaterZoomLowThreshold], [](SafetyHookContext& ctx)
+			{
+				if (*reinterpret_cast<std::uint8_t*>(ctx.esi + 0x144) == 0)
+				{
+					return;
+				}
+
+				const float sniperHFOV = s_instance_->GetUnderwaterSniperHFOV();
+
+				if (!std::isfinite(sniperHFOV) || sniperHFOV <= 0.0f)
+				{
+					return;
+				}
+
+				s_instance_->m_originalUnderwaterHFOV = Memory::ReadMem(ctx.esi + 0x140);
+
+				s_instance_->m_underwaterHFOVModified = true;
+
+				Memory::Write(ctx.esi + 0x140, sniperHFOV);
+			});
+
+			m_underwaterLowerThresholdRestoreHook = safetyhook::create_mid(m_cameraFOVScansResult[UnderwaterZoomLowThresholdRestore], [](SafetyHookContext& ctx)
+			{
+				if (s_instance_->m_underwaterHFOVModified)
+				{
+					Memory::Write(ctx.esi + 0x140, s_instance_->m_originalUnderwaterHFOV);
+
+					s_instance_->m_underwaterHFOVModified = false;
+				}
+
+				const bool sniperZoomActive = *reinterpret_cast<std::uint8_t*>(ctx.esi + 0x144) != 0;
+
+				if (!sniperZoomActive)
+				{
+					return;
+				}
+
+				const float sniperHFOV = s_instance_->GetUnderwaterSniperHFOV();
+
+				if (!std::isfinite(sniperHFOV) || sniperHFOV <= 0.0f)
+				{
+					return;
+				}
+
+				const float scaledAmplitude = 40.0f * (sniperHFOV / s_instance_->m_defaultCameraHFOV);
+				const uintptr_t amplitudeAddress = reinterpret_cast<uintptr_t>(s_instance_->m_clientShellDllModule) + 0x55094;
+
+				Memory::Write(amplitudeAddress, scaledAmplitude);
+			});
+
+			Memory::WriteNOPs(m_cameraFOVScansResult[UnderwaterZoomSpeed], 6);
+
+			m_underwaterZoomSpeedHook = safetyhook::create_mid(m_cameraFOVScansResult[UnderwaterZoomSpeed], [](SafetyHookContext& ctx)
+			{
+				const float originalSpeed = Memory::ReadMem(reinterpret_cast<uintptr_t>(s_instance_->m_clientShellDllModule) + 0x55098);
+
+				float speed = originalSpeed;
+
+				if (*reinterpret_cast<std::uint8_t*>(ctx.esi + 0x144) != 0)
+				{
+					const float sniperHFOV = s_instance_->GetUnderwaterSniperHFOV();
+
+					if (std::isfinite(sniperHFOV) && sniperHFOV > 0.0f)
+					{
+						speed *= sniperHFOV / s_instance_->m_defaultCameraHFOV;
+					}
+				}
+
+				FPU::FMUL(speed);
+			});
+
+			m_cameraFOVGetterHook = safetyhook::create_mid(m_cameraFOVScansResult[FOVGetter], [](SafetyHookContext& ctx)
 			{
 				const uintptr_t returnAddress = Memory::ReadMem(ctx.esp);
 
-				if (returnAddress != reinterpret_cast<uintptr_t>(s_instance_->m_clientShellDllModule) + 0x39932)
+				if (returnAddress != (uintptr_t)s_instance_->m_clientShellDllModule + 0x39932 &&
+					returnAddress != (uintptr_t)s_instance_->m_clientShellDllModule + 0x3A875)
 				{
 					return;
 				}
@@ -140,7 +306,7 @@ protected:
 
 				Memory::Write(hfovOutput, originalHFOV);
 				Memory::Write(vfovOutput, originalVFOV);
-			});
+			});			
 		}
 	}
 
@@ -160,7 +326,17 @@ private:
 	SafetyHookMid m_initialCameraFOVHook{};
 	SafetyHookMid m_unzoomedFOVHook{};
 	SafetyHookMid m_sniperCameraFOVHook{};
-	SafetyHookMid m_sniperCameraFOVGetterHook{};
+	SafetyHookMid m_cameraFOVGetterHook{};
+	SafetyHookMid m_underwaterCameraFOVHook{};
+	SafetyHookMid m_underwaterVFOVHook{};
+	SafetyHookMid m_underwaterUpperThresholdHook{};
+	SafetyHookMid m_underwaterLowerThresholdHook{};
+	SafetyHookMid m_underwaterZoomBaselineHook{};
+	SafetyHookMid m_underwaterUpperZoomThresholdHook{};
+	SafetyHookMid m_underwaterLowerZoomThresholdHook{};
+	SafetyHookMid m_underwaterLowerThresholdRestoreHook{};
+	SafetyHookMid m_underwaterZoomAmplitudeHook{};
+	SafetyHookMid m_underwaterZoomSpeedHook{};
 
 	float m_currentCameraHFOV = 1.0f;
 	float m_currentCameraVFOV = 1.0f;
@@ -169,6 +345,10 @@ private:
 	float m_newZoomedFOV = 1.0f;
 	float m_newSniperHFOV = 1.0f;
 	float m_newSniperVFOV = 1.0f;
+	float m_currentSniperRawHFOV = 0.0f;
+
+	float m_originalUnderwaterHFOV = 0.0f;
+	bool m_underwaterHFOVModified = false;
 
 	float m_zoomFactor = 1.0f;
 
@@ -180,7 +360,17 @@ private:
 		Zoom1,
 		Zoom2,
 		SniperUpdate,
-		SniperGetter
+		Underwater,
+		UnderwaterVFOV,
+		UnderwaterHighThreshold,
+		UnderwaterLowThreshold,
+		UnderwaterZoomBaseline,
+		UnderwaterZoomCheck,
+		UnderwaterZoomHighThreshold,
+		UnderwaterZoomLowThreshold,
+		UnderwaterZoomLowThresholdRestore,
+		UnderwaterZoomSpeed,
+		FOVGetter
 	};
 
 	void ResolutionMidHook(SafetyHookContext& ctx)
@@ -189,6 +379,16 @@ private:
 		m_newResY = Memory::ReadMem(ctx.eax + 0x38);
 		m_newAspectRatio = static_cast<float>(m_newResX) / static_cast<float>(m_newResY);
 		m_aspectRatioScale = s_instance_->m_newAspectRatio / m_oldAspectRatio;
+	}
+
+	float GetUnderwaterSniperHFOV() const
+	{
+		if (m_currentSniperRawHFOV > 0.0f && std::isfinite(m_currentSniperRawHFOV))
+		{
+			return std::max(m_currentSniperRawHFOV, m_newZoomedFOV);
+		}
+
+		return m_newZoomedFOV;
 	}
 
 	void InitializeDLL()
