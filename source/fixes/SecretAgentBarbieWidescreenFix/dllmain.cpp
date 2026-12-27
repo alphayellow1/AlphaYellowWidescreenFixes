@@ -1,4 +1,5 @@
 #include "..\..\common\FixBase.hpp"
+#include <ddraw.h>
 
 class SecretAgentBarbieFix final : public FixBase
 {
@@ -24,7 +25,7 @@ protected:
 
 	const char* FixVersion() const override
 	{
-		return "1.5";
+		return "1.5.1";
 	}
 
 	const char* TargetName() const override
@@ -64,90 +65,145 @@ protected:
 	void ApplyFix() override
 	{
 		m_newAspectRatio = static_cast<float>(m_newResX) / static_cast<float>(m_newResY);
-
 		m_aspectRatioScale = m_newAspectRatio / m_oldAspectRatio;
 
-		auto ResolutionScansResult = Memory::PatternScan(ExeModule(), "68 ?? ?? ?? ?? 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 C4 ?? E8 ?? ?? ?? ?? E8",
+		m_resolutionScansResult = Memory::PatternScan(ExeModule(), "68 ?? ?? ?? ?? 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 C4 ?? E8 ?? ?? ?? ?? E8",
 		"68 ?? ?? ?? ?? 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 C4 ?? 6A ?? E8 ?? ?? ?? ?? 8B 4C 24", "68 ?? ?? ?? ?? 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? A0",
 		"C7 46 ?? ?? ?? ?? ?? 89 46 ?? 89 46 ?? 8A 46 ?? C7 46 ?? ?? ?? ?? ?? 24 ?? 88 5E", "C7 46 ?? ?? ?? ?? ?? 89 46 ?? 89 46 ?? 8A 46 ?? C7 46 ?? ?? ?? ?? ?? 24 ?? C7 46",
 		"68 ?? ?? ?? ?? 6A ?? E8 ?? ?? ?? ?? 8B C8 E8 ?? ?? ?? ?? 6A ?? 6A ?? 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 6A ?? E8 ?? ?? ?? ?? 8B C8 E8 ?? ?? ?? ?? 6A ?? 6A ?? 68 ?? ?? ?? ?? 6A ?? 6A ?? E8 ?? ?? ?? ?? 8B C8 E8 ?? ?? ?? ?? 6A ?? 6A ?? 68 ?? ?? ?? ?? 6A ?? 6A ?? E8 ?? ?? ?? ?? 8B C8 E8 ?? ?? ?? ?? 6A",
 		"68 ?? ?? ?? ?? 8B D9 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 C4");
-		if (Memory::AreAllSignaturesValid(ResolutionScansResult) == true)
+		if (Memory::AreAllSignaturesValid(m_resolutionScansResult) == true)
 		{
-			spdlog::info("Resolution Instructions 1 Scan: Address is {:s}+{:x}", ExeName().c_str(), ResolutionScansResult[Res1] - (std::uint8_t*)ExeModule());
-			spdlog::info("Resolution Instructions 2 Scan: Address is {:s}+{:x}", ExeName().c_str(), ResolutionScansResult[Res2] - (std::uint8_t*)ExeModule());
-			spdlog::info("Resolution Instructions 3 Scan: Address is {:s}+{:x}", ExeName().c_str(), ResolutionScansResult[Res3] - (std::uint8_t*)ExeModule());
-			spdlog::info("Resolution Instructions 4 Scan: Address is {:s}+{:x}", ExeName().c_str(), ResolutionScansResult[Res4] - (std::uint8_t*)ExeModule());
-			spdlog::info("Resolution Instructions 5 Scan: Address is {:s}+{:x}", ExeName().c_str(), ResolutionScansResult[Res5] - (std::uint8_t*)ExeModule());
-			spdlog::info("Resolution Instructions 6 Scan: Address is {:s}+{:x}", ExeName().c_str(), ResolutionScansResult[Res6] - (std::uint8_t*)ExeModule());
-			spdlog::info("Resolution Instructions 7 Scan: Address is {:s}+{:x}", ExeName().c_str(), ResolutionScansResult[Res7] - (std::uint8_t*)ExeModule());
+			spdlog::info("Resolution Instructions 1 Scan: Address is {:s}+{:x}", ExeName().c_str(), m_resolutionScansResult[Res1] - (std::uint8_t*)ExeModule());
+			spdlog::info("Resolution Instructions 2 Scan: Address is {:s}+{:x}", ExeName().c_str(), m_resolutionScansResult[Res2] - (std::uint8_t*)ExeModule());
+			spdlog::info("Resolution Instructions 3 Scan: Address is {:s}+{:x}", ExeName().c_str(), m_resolutionScansResult[Res3] - (std::uint8_t*)ExeModule());
+			spdlog::info("Resolution Instructions 4 Scan: Address is {:s}+{:x}", ExeName().c_str(), m_resolutionScansResult[Res4] - (std::uint8_t*)ExeModule());
+			spdlog::info("Resolution Instructions 5 Scan: Address is {:s}+{:x}", ExeName().c_str(), m_resolutionScansResult[Res5] - (std::uint8_t*)ExeModule());
+			spdlog::info("Resolution Instructions 6 Scan: Address is {:s}+{:x}", ExeName().c_str(), m_resolutionScansResult[Res6] - (std::uint8_t*)ExeModule());
+			spdlog::info("Resolution Instructions 7 Scan: Address is {:s}+{:x}", ExeName().c_str(), m_resolutionScansResult[Res7] - (std::uint8_t*)ExeModule());
 			spdlog::info("Resolution Instructions 8 Scan: Address is {:s}+{:x}", ExeName().c_str(), static_cast<std::uintptr_t>(0x004E0E98) - (std::uintptr_t)ExeModule());
 			spdlog::info("Resolution Instructions 9 Scan: Address is {:s}+{:x}", ExeName().c_str(), static_cast<std::uintptr_t>(0x004F47BD) - (std::uintptr_t)ExeModule());
 
-			Memory::Write(ResolutionScansResult[Res1] + 6, m_newResX);
-			Memory::Write(ResolutionScansResult[Res1] + 1, m_newResY);
-			Memory::Write(ResolutionScansResult[Res2] + 6, m_newResX);
-			Memory::Write(ResolutionScansResult[Res2] + 1, m_newResY);
-			Memory::Write(ResolutionScansResult[Res3] + 6, m_newResX);
-			Memory::Write(ResolutionScansResult[Res3] + 1, m_newResY);
-			Memory::Write(ResolutionScansResult[Res4] + 3, m_newResX);
-			Memory::Write(ResolutionScansResult[Res4] + 19, m_newResY);
-			Memory::Write(ResolutionScansResult[Res5] + 3, m_newResX);
-			Memory::Write(ResolutionScansResult[Res5] + 19, m_newResY);
-			Memory::Write(ResolutionScansResult[Res6] + 1, m_newResX);
-			Memory::Write(ResolutionScansResult[Res6] + 29, m_newResY);
-			Memory::Write(ResolutionScansResult[Res7] + 8, m_newResX);
-			Memory::Write(ResolutionScansResult[Res7] + 1, m_newResY);
+			Memory::Write(m_resolutionScansResult[Res1] + 6, m_newResX);
+			Memory::Write(m_resolutionScansResult[Res1] + 1, m_newResY);
+			Memory::Write(m_resolutionScansResult[Res2] + 6, m_newResX);
+			Memory::Write(m_resolutionScansResult[Res2] + 1, m_newResY);
+			Memory::Write(m_resolutionScansResult[Res3] + 6, m_newResX);
+			Memory::Write(m_resolutionScansResult[Res3] + 1, m_newResY);
+			Memory::Write(m_resolutionScansResult[Res4] + 3, m_newResX);
+			Memory::Write(m_resolutionScansResult[Res4] + 19, m_newResY);
+			Memory::Write(m_resolutionScansResult[Res5] + 3, m_newResX);
+			Memory::Write(m_resolutionScansResult[Res5] + 19, m_newResY);
+			Memory::Write(m_resolutionScansResult[Res6] + 1, m_newResX);
+			Memory::Write(m_resolutionScansResult[Res6] + 29, m_newResY);
+			Memory::Write(m_resolutionScansResult[Res7] + 8, m_newResX);
+			Memory::Write(m_resolutionScansResult[Res7] + 1, m_newResY);
 			
-			Memory::Write((uint8_t*)0x004E0E98 + 1, m_newResX);
-			Memory::Write((uint8_t*)0x004E0E98 + 20, m_newResY);
-			Memory::Write((uint8_t*)0x004F47BD + 8, m_newResX);
-			Memory::Write((uint8_t*)0x004F47BD + 1, m_newResY);
+			Memory::Write((uint8_t*)ExeModule() + 0xE0E98 + 1, m_newResX);
+			Memory::Write((uint8_t*)ExeModule() + 0xE0E98 + 20, m_newResY);
+			Memory::Write((uint8_t*)ExeModule() + 0xF47BD + 8, m_newResX);
+			Memory::Write((uint8_t*)ExeModule() + 0xF47BD + 1, m_newResY);
 		}
 
-		auto AspectRatioScansResult = Memory::PatternScan(ExeModule(), "68 ?? ?? ?? ?? 68 ?? ?? ?? ?? D8 0D ?? ?? ?? ?? D9 5C 24",
-		"68 ?? ?? ?? ?? 68 ?? ?? ?? ?? D8 0D ?? ?? ?? ?? D8 0D", "68 ?? ?? ?? ?? 68 ?? ?? ?? ?? C7 84 24 ?? ?? ?? ?? ?? ?? ?? ?? E8");
-		if (Memory::AreAllSignaturesValid(AspectRatioScansResult) == true)
+		m_moviesBltCallScanResult = Memory::PatternScan(ExeModule(), "FF 52 ?? 85 C0 74 ?? 50 8B CB E8 ?? ?? ?? ?? E8");
+		if (m_moviesBltCallScanResult)
 		{
-			spdlog::info("Outfit Selection Aspect Ratio Instruction: Address is {:s}+{:x}", ExeName().c_str(), AspectRatioScansResult[OutfitSelectionAR] - (std::uint8_t*)ExeModule());
-			spdlog::info("Aspect Ratio Instruction 2: Address is {:s}+{:x}", ExeName().c_str(), AspectRatioScansResult[AR2] - (std::uint8_t*)ExeModule());
-			spdlog::info("Aspect Ratio Instruction 3: Address is {:s}+{:x}", ExeName().c_str(), AspectRatioScansResult[AR3] - (std::uint8_t*)ExeModule());
+			spdlog::info("Movies Blt Call Instruction Scan: Address is {:s}+{:x}", ExeName().c_str(), m_moviesBltCallScanResult - (std::uint8_t*)ExeModule());
+
+			// Since the game uses DirectDraw 7 and Cinepak compressed AVI videos through DirectShow, it displays the video frames through a DirectDraw 7 surface.
+			// The game displays those frames through a bit blitting call (IDirectDrawSurface7::Blt).
+			m_movieBltHook = safetyhook::create_mid(reinterpret_cast<uintptr_t>(ExeModule()) + 0x9560E, [](SafetyHookContext& ctx)
+			{
+				auto* dstSurface = *reinterpret_cast<IDirectDrawSurface7**>(ctx.esp);
+				auto* srcSurface = *reinterpret_cast<IDirectDrawSurface7**>(ctx.esp + 0x8);
+
+				if (!dstSurface || !srcSurface)
+				{
+					return;
+				}
+
+				DDSURFACEDESC2 dstDesc{};
+				dstDesc.dwSize = sizeof(dstDesc);
+				DDSURFACEDESC2 srcDesc{};
+				srcDesc.dwSize = sizeof(srcDesc);
+
+				if (FAILED(dstSurface->GetSurfaceDesc(&dstDesc)) || FAILED(srcSurface->GetSurfaceDesc(&srcDesc)))
+				{
+					return;
+				}
+
+				const int screenWidth = static_cast<int>(dstDesc.dwWidth);
+				const int screenHeight = static_cast<int>(dstDesc.dwHeight);
+				const int videoWidth = static_cast<int>(srcDesc.dwWidth);
+				const int videoHeight = static_cast<int>(srcDesc.dwHeight);
+
+				if (screenWidth <= 0 || screenHeight <= 0 || videoWidth <= 0 || videoHeight <= 0)
+				{
+					return;
+				}
+
+				const double scale = std::min(static_cast<double>(screenWidth) / videoWidth, static_cast<double>(screenHeight) / videoHeight);
+				const int width = static_cast<int>(std::lround(videoWidth * scale));
+				const int height = static_cast<int>(std::lround(videoHeight * scale));
+				const int x = (screenWidth - width) / 2;
+				const int y = (screenHeight - height) / 2;
+				static thread_local RECT movieRect;
+				movieRect = { x, y, x + width, y + height };
+				*reinterpret_cast<RECT**>(ctx.esp + 0x4) = &movieRect;
+			});
+		}
+
+		m_aspectRatioScansResult = Memory::PatternScan(ExeModule(), "68 ?? ?? ?? ?? 68 ?? ?? ?? ?? D8 0D ?? ?? ?? ?? D9 5C 24",
+		"68 ?? ?? ?? ?? 68 ?? ?? ?? ?? D8 0D ?? ?? ?? ?? D8 0D", "68 ?? ?? ?? ?? 68 ?? ?? ?? ?? C7 84 24 ?? ?? ?? ?? ?? ?? ?? ?? E8");
+		if (Memory::AreAllSignaturesValid(m_aspectRatioScansResult) == true)
+		{
+			spdlog::info("Outfit Selection Aspect Ratio Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_aspectRatioScansResult[OutfitSelectionAR] - (std::uint8_t*)ExeModule());
+			spdlog::info("Aspect Ratio Instruction 2: Address is {:s}+{:x}", ExeName().c_str(), m_aspectRatioScansResult[AR2] - (std::uint8_t*)ExeModule());
+			spdlog::info("Aspect Ratio Instruction 3: Address is {:s}+{:x}", ExeName().c_str(), m_aspectRatioScansResult[AR3] - (std::uint8_t*)ExeModule());
 
 			m_newOutfitSelectionAR = m_originalOutfitSelectionAR * m_aspectRatioScale;
 
-			Memory::Write(AspectRatioScansResult[OutfitSelectionAR] + 1, m_newOutfitSelectionAR);
-			Memory::Write(AspectRatioScansResult[AR2] + 1, m_newAspectRatio);
-			Memory::Write(AspectRatioScansResult[AR3] + 1, m_newAspectRatio);
+			Memory::Write(m_aspectRatioScansResult[OutfitSelectionAR] + 1, m_newOutfitSelectionAR);
+			Memory::Write(m_aspectRatioScansResult[AR2] + 1, m_newAspectRatio);
+			Memory::Write(m_aspectRatioScansResult[AR3] + 1, m_newAspectRatio);
 		}
 
-		auto CameraFOVScansResult = Memory::PatternScan(ExeModule(), "D9 44 24 ?? D8 0D ?? ?? ?? ?? 8B 44 24 ?? 8B 54 24", "D9 81 ?? ?? ?? ?? 51 D9 1C 24 E8 ?? ?? ?? ?? 8B 4C 24");
-		if (Memory::AreAllSignaturesValid(CameraFOVScansResult) == true)
+		m_cameraFOVScansResult = Memory::PatternScan(ExeModule(), "D9 44 24 ?? D8 0D ?? ?? ?? ?? 8B 44 24 ?? 8B 54 24", "D9 81 ?? ?? ?? ?? 51 D9 1C 24 E8 ?? ?? ?? ?? 8B 4C 24");
+		if (Memory::AreAllSignaturesValid(m_cameraFOVScansResult) == true)
 		{
-			spdlog::info("Overall Camera FOV Instruction: Address is {:s}+{:x}", ExeName().c_str(), CameraFOVScansResult[Overall] - (std::uint8_t*)ExeModule());
-			spdlog::info("Gameplay Camera FOV Instruction: Address is {:s}+{:x}", ExeName().c_str(), CameraFOVScansResult[Gameplay] - (std::uint8_t*)ExeModule());
+			spdlog::info("Overall Camera FOV Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_cameraFOVScansResult[Overall] - (std::uint8_t*)ExeModule());
+			spdlog::info("Gameplay Camera FOV Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_cameraFOVScansResult[Gameplay] - (std::uint8_t*)ExeModule());
 
-			Memory::WriteNOPs(CameraFOVScansResult[Overall], 4);
-			Memory::WriteNOPs(CameraFOVScansResult[Gameplay], 6);
+			Memory::WriteNOPs(m_cameraFOVScansResult[Overall], 4);
+			Memory::WriteNOPs(m_cameraFOVScansResult[Gameplay], 6);
 
-			m_overallFOVHook = safetyhook::create_mid(CameraFOVScansResult[Overall], [](SafetyHookContext& ctx)
+			m_overallFOVHook = safetyhook::create_mid(m_cameraFOVScansResult[Overall], [](SafetyHookContext& ctx)
 			{
 				s_instance_->OverallFOVMidHook(ctx.esp + 0x4);
 			});
 
-			m_gameplayFOVHook = safetyhook::create_mid(CameraFOVScansResult[Gameplay], [](SafetyHookContext& ctx)
+			m_gameplayFOVHook = safetyhook::create_mid(m_cameraFOVScansResult[Gameplay], [](SafetyHookContext& ctx)
 			{
 				s_instance_->GameplayFOVMidHook(ctx.ecx + 0xB0);
 			});
 		}
 
+		m_windowNameScanResult = Memory::PatternScan(ExeModule(), "68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 C4 ?? C3");
+		if (m_windowNameScanResult)
+		{
+			spdlog::info("Window Name Instruction Scan: Address is {:s}+{:x}", ExeName().c_str(), m_windowNameScanResult - (std::uint8_t*)ExeModule());
+
+			Memory::Write(m_windowNameScanResult + 1, m_newWindowName);
+		}
+
 		if (m_runMultipleInstances == true)
 		{
-			auto RunMultipleInstancesCheckScanResult = Memory::PatternScan(ExeModule(), "74 ?? 56 FF 15 ?? ?? ?? ?? 85 C0");
-			if (RunMultipleInstancesCheckScanResult)
+			m_multipleInstancesCheckScanResult = Memory::PatternScan(ExeModule(), "74 ?? 56 FF 15 ?? ?? ?? ?? 85 C0");
+			if (m_multipleInstancesCheckScanResult)
 			{
-				spdlog::info("Multiple Instance Check Instruction: Address is {:s}+{:x}", ExeName().c_str(), RunMultipleInstancesCheckScanResult - (std::uint8_t*)ExeModule());
+				spdlog::info("Multiple Instance Check Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_multipleInstancesCheckScanResult - (std::uint8_t*)ExeModule());
 
-				Memory::PatchBytes(RunMultipleInstancesCheckScanResult, "\xEB");
+				Memory::PatchBytes(m_multipleInstancesCheckScanResult, "\xEB");
 			}
 			else
 			{
@@ -158,25 +214,26 @@ protected:
 
 		if (m_skipIntroVideos == true)
 		{
-			auto SkipIntroVideosScanResult = Memory::PatternScan(ExeModule(), "68 ?? ?? ?? ?? B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? A3 ?? ?? ?? ?? 8B 10 8B C8 FF 52 ?? 8B 0D ?? ?? ?? ?? 8B 01 FF 50 ?? 8B 0D");
-			if (SkipIntroVideosScanResult)
+			m_skipIntroVideosScanResult = Memory::PatternScan(ExeModule(), "68 ?? ?? ?? ?? B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? A3 ?? ?? ?? ?? 8B 10 8B C8 FF 52 ?? 8B 0D ?? ?? ?? ?? 8B 01 FF 50 ?? 8B 0D");
+			if (m_skipIntroVideosScanResult)
 			{
-				spdlog::info("Skip Intro Videos Instruction: Address is {:s}+{:x}", ExeName().c_str(), SkipIntroVideosScanResult - (std::uint8_t*)ExeModule());
+				spdlog::info("Skip Intro Videos Instruction: Address is {:s}+{:x}", ExeName().c_str(), m_skipIntroVideosScanResult - (std::uint8_t*)ExeModule());
 
-				Memory::Write(SkipIntroVideosScanResult + 1, m_mainMenuMode);
+				Memory::Write(m_skipIntroVideosScanResult + 1, m_mainMenuMode);
 			}
 			else
 			{
 				spdlog::error("Failed to locate skip intro videos instruction memory address");
 				return;
 			}
-		}
+		}	
 	}
 
 private:
 	static constexpr float m_oldAspectRatio = 4.0f / 3.0f;
 	static constexpr float m_originalOutfitSelectionAR = 0.9710000157f;
 	const char* m_mainMenuMode = "MENUS";
+	const char* m_newWindowName = "Secret Agent Barbie";
 
 	float m_newOutfitSelectionAR = 0.0f;
 	float m_newOverallCameraFOV = 0.0f;
@@ -189,6 +246,15 @@ private:
 
 	SafetyHookMid m_overallFOVHook{};
 	SafetyHookMid m_gameplayFOVHook{};
+	SafetyHookMid m_movieBltHook{};
+
+	std::vector<std::uint8_t*> m_resolutionScansResult{};
+	std::uint8_t* m_moviesBltCallScanResult = nullptr;
+	std::uint8_t* m_windowNameScanResult = nullptr;
+	std::vector<std::uint8_t*> m_aspectRatioScansResult{};
+	std::vector<std::uint8_t*> m_cameraFOVScansResult{};
+	std::uint8_t* m_multipleInstancesCheckScanResult = nullptr;
+	std::uint8_t* m_skipIntroVideosScanResult = nullptr;
 
 	enum ResolutionInstructionsIndex
 	{
