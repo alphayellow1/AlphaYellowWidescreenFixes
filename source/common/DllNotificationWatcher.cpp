@@ -1,11 +1,6 @@
 #include "DllNotificationWatcher.hpp"
 
-DllNotificationWatcher::DllNotificationWatcher(
-    ModuleCallback onLoad,
-    ModuleCallback onUnload
-)
-    : m_onLoad(std::move(onLoad))
-    , m_onUnload(std::move(onUnload))
+DllNotificationWatcher::DllNotificationWatcher(ModuleCallback onLoad, ModuleCallback onUnload) : m_onLoad(std::move(onLoad)) , m_onUnload(std::move(onUnload))
 {
 }
 
@@ -24,12 +19,7 @@ bool DllNotificationWatcher::Start()
     m_lastNtStatus = 0;
     m_lastWin32Error = ERROR_SUCCESS;
 
-    m_event = CreateEventW(
-        nullptr,
-        FALSE,
-        FALSE,
-        nullptr
-    );
+    m_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
     if (!m_event)
     {
@@ -40,9 +30,9 @@ bool DllNotificationWatcher::Start()
     m_running.store(true, std::memory_order_release);
 
     m_workerThread = std::thread([this]()
-        {
-            WorkerLoop();
-        });
+    {
+        WorkerLoop();
+    });
 
     if (!RegisterNotification())
     {
@@ -107,10 +97,7 @@ bool DllNotificationWatcher::RegisterNotification()
         return false;
     }
 
-    auto ldrRegisterDllNotification =
-        reinterpret_cast<DllNotificationDetail::LdrRegisterDllNotificationFn>(
-            GetProcAddress(ntdllModule, "LdrRegisterDllNotification")
-            );
+    auto ldrRegisterDllNotification = reinterpret_cast<DllNotificationDetail::LdrRegisterDllNotificationFn>(GetProcAddress(ntdllModule, "LdrRegisterDllNotification"));
 
     if (!ldrRegisterDllNotification)
     {
@@ -118,12 +105,7 @@ bool DllNotificationWatcher::RegisterNotification()
         return false;
     }
 
-    NTSTATUS status = ldrRegisterDllNotification(
-        0,
-        NotificationCallback,
-        this,
-        &m_cookie
-    );
+    NTSTATUS status = ldrRegisterDllNotification(0, NotificationCallback, this, &m_cookie);
 
     m_lastNtStatus = status;
 
@@ -151,10 +133,7 @@ void DllNotificationWatcher::UnregisterNotification()
         return;
     }
 
-    auto ldrUnregisterDllNotification =
-        reinterpret_cast<DllNotificationDetail::LdrUnregisterDllNotificationFn>(
-            GetProcAddress(ntdllModule, "LdrUnregisterDllNotification")
-            );
+    auto ldrUnregisterDllNotification = reinterpret_cast<DllNotificationDetail::LdrUnregisterDllNotificationFn>(GetProcAddress(ntdllModule, "LdrUnregisterDllNotification"));
 
     if (ldrUnregisterDllNotification)
     {
@@ -164,11 +143,7 @@ void DllNotificationWatcher::UnregisterNotification()
     m_cookie = nullptr;
 }
 
-VOID CALLBACK DllNotificationWatcher::NotificationCallback(
-    ULONG notificationReason,
-    const DllNotificationDetail::LdrDllNotificationData* notificationData,
-    PVOID context
-)
+VOID CALLBACK DllNotificationWatcher::NotificationCallback(ULONG notificationReason, const DllNotificationDetail::LdrDllNotificationData* notificationData, PVOID context)
 {
     auto* self = static_cast<DllNotificationWatcher*>(context);
 
@@ -179,17 +154,11 @@ VOID CALLBACK DllNotificationWatcher::NotificationCallback(
 
     if (notificationReason == DllNotificationDetail::LdrDllNotificationReasonLoaded)
     {
-        self->QueueEvent(
-            EventType::Load,
-            reinterpret_cast<HMODULE>(notificationData->Loaded.DllBase)
-        );
+        self->QueueEvent(EventType::Load, reinterpret_cast<HMODULE>(notificationData->Loaded.DllBase));
     }
     else if (notificationReason == DllNotificationDetail::LdrDllNotificationReasonUnloaded)
     {
-        self->QueueEvent(
-            EventType::Unload,
-            reinterpret_cast<HMODULE>(notificationData->Unloaded.DllBase)
-        );
+        self->QueueEvent(EventType::Unload, reinterpret_cast<HMODULE>(notificationData->Unloaded.DllBase));
     }
 }
 
@@ -203,13 +172,7 @@ void DllNotificationWatcher::QueueEvent(EventType type, HMODULE module)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
 
-        m_pendingEvents.push_back(
-            PendingEvent
-            {
-                type,
-                module
-            }
-        );
+        m_pendingEvents.push_back(PendingEvent { type, module } );
     }
 
     if (m_event)
@@ -262,7 +225,7 @@ void DllNotificationWatcher::WorkerLoop()
             }
             catch (...)
             {
-                // Never allow user callbacks to kill the worker thread.
+
             }
         }
     }

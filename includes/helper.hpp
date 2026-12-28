@@ -31,6 +31,9 @@
 #include <vector>
 #include <climits>
 #include <fstream>
+#include <TlHelp32.h>
+#include <winternl.h>
+#include <filesystem>
 
 #include <spdlog/spdlog.h>
 
@@ -102,27 +105,120 @@ namespace Memory
 		}
 	}
 
-	template<typename Address, typename T> requires AddressLike<Address>&& std::is_trivially_copyable_v<T>
-	inline void Write(Address writeAddress, const T& value)
+	inline bool WriteMemory(
+		std::uint8_t* address,
+		const void* data,
+		std::size_t size,
+		HANDLE hProcess = nullptr)
 	{
-		std::uint8_t* dst = ToBytePtr(writeAddress);
+		if (!address || !data || size == 0)
+			return false;
 
-		DWORD oldProtect = 0;
-		if (!VirtualProtect(dst, sizeof(T), PAGE_EXECUTE_READWRITE, &oldProtect))
+		DWORD oldProtect{};
+
+		BOOL protectionChanged = hProcess
+			? VirtualProtectEx(
+				hProcess,
+				address,
+				size,
+				PAGE_EXECUTE_READWRITE,
+				&oldProtect)
+			: VirtualProtect(
+				address,
+				size,
+				PAGE_EXECUTE_READWRITE,
+				&oldProtect);
+
+		if (!protectionChanged)
 		{
-			spdlog::error("VirtualProtect failed in Memory::Write");
-			return;
+			spdlog::error(
+				"Memory::WriteMemory: VirtualProtect{} failed: {}",
+				hProcess ? "Ex" : "",
+				GetLastError());
+
+			return false;
 		}
 
-		std::memcpy(dst, &value, sizeof(T));
-		FlushInstructionCache(GetCurrentProcess(), dst, sizeof(T));
+		bool success{};
 
-		DWORD dummy = 0;
-		VirtualProtect(dst, sizeof(T), oldProtect, &dummy);
+		if (hProcess)
+		{
+			SIZE_T bytesWritten{};
+
+			success = WriteProcessMemory(
+				hProcess,
+				address,
+				data,
+				size,
+				&bytesWritten) &&
+				bytesWritten == size;
+		}
+		else
+		{
+			std::memcpy(address, data, size);
+			success = true;
+		}
+
+		if (success)
+		{
+			FlushInstructionCache(
+				hProcess ? hProcess : GetCurrentProcess(),
+				address,
+				size);
+		}
+		else
+		{
+			spdlog::error(
+				"Memory::WriteMemory: {} failed: {}",
+				hProcess ? "WriteProcessMemory" : "local memory copy",
+				GetLastError());
+		}
+
+		DWORD dummy{};
+
+		if (hProcess)
+		{
+			VirtualProtectEx(
+				hProcess,
+				address,
+				size,
+				oldProtect,
+				&dummy);
+		}
+		else
+		{
+			VirtualProtect(
+				address,
+				size,
+				oldProtect,
+				&dummy);
+		}
+
+		return success;
 	}
 
-	template<typename Address, typename Range> requires AddressLike<Address>&&std::ranges::contiguous_range<Range>&&std::is_trivial_v<std::ranges::range_value_t<Range>>
-	inline void Write(Address writeAddress, const Range& r)
+	template<typename Address, typename T>
+		requires AddressLike<Address>&& std::is_trivially_copyable_v<T>
+	inline void Write(
+		Address writeAddress,
+		const T& value,
+		HANDLE hProcess = nullptr)
+	{
+		WriteMemory(
+			ToBytePtr(writeAddress),
+			&value,
+			sizeof(T),
+			hProcess);
+	}
+
+	template<typename Address, typename Range>
+		requires AddressLike<Address>&&
+	std::ranges::contiguous_range<Range>&&
+		std::is_trivial_v<std::ranges::range_value_t<Range>>
+		inline void Write(
+			Address writeAddress,
+			const Range& r,
+			HANDLE hProcess = nullptr)
 	{
 		using CharT = std::ranges::range_value_t<Range>;
 
@@ -132,31 +228,43 @@ namespace Memory
 		const std::size_t dataSize = std::ranges::size(r) * charSize;
 		const std::size_t totalSize = dataSize + charSize;
 
-		DWORD oldProtect = 0;
-		if (!VirtualProtect(dst, totalSize, PAGE_EXECUTE_READWRITE, &oldProtect))
-		{
-			spdlog::error("VirtualProtect failed in Memory::Write (strings)");
-			return;
-		}
+		std::vector<std::uint8_t> buffer(totalSize);
 
-		std::memcpy(dst, std::ranges::data(r), dataSize);
-		std::memset(dst + dataSize, 0, charSize);
+		std::memcpy(
+			buffer.data(),
+			std::ranges::data(r),
+			dataSize);
 
-		DWORD dummy = 0;
-		VirtualProtect(dst, totalSize, oldProtect, &dummy);
+		std::memset(
+			buffer.data() + dataSize,
+			0,
+			charSize);
+
+		WriteMemory(dst, buffer.data(), totalSize, hProcess);
 	}
 
-	template<typename Address, typename T> requires AddressLike<Address>&& std::is_trivially_copyable_v<T>
-	inline void Write(const std::vector<Address>& addresses, std::size_t startIndex, std::size_t endIndex, std::ptrdiff_t offset, const T& value)
+	template<typename Address, typename T>
+		requires AddressLike<Address>&&
+	std::is_trivially_copyable_v<T>
+		inline void Write(
+			const std::vector<Address>& addresses,
+			std::size_t startIndex,
+			std::size_t endIndex,
+			std::ptrdiff_t offset,
+			const T& value,
+			HANDLE hProcess = nullptr)
 	{
 		if (addresses.empty())
-		{
 			return;
-		}
 
 		if (startIndex > endIndex || endIndex >= addresses.size())
 		{
-			spdlog::error("Memory::Write(range): invalid range [{}..{}] (size={})", startIndex, endIndex, addresses.size());
+			spdlog::error(
+				"Memory::Write(range): invalid range [{}..{}] (size={})",
+				startIndex,
+				endIndex,
+				addresses.size());
+
 			return;
 		}
 
@@ -165,126 +273,102 @@ namespace Memory
 			auto* address = ToBytePtr(addresses[i]);
 
 			if (!address)
-			{
 				continue;
-			}
 
-			Write(address + offset, value);
+			Write(address + offset, value, hProcess);
 		}
 	}
 
 	template <std::size_t N>
-	inline void PatchBytes(std::uint8_t* address, const char(&bytes)[N])
+	inline void PatchBytes(
+		std::uint8_t* address,
+		const char(&bytes)[N],
+		HANDLE hProcess = nullptr)
 	{
 		static_assert(N > 1, "PatchBytes: empty byte string");
 
 		constexpr std::size_t kSize = N - 1;
 
-		DWORD oldProtect{};
-
-		if (!VirtualProtect(address, kSize, PAGE_EXECUTE_READWRITE, &oldProtect))
-		{
-			spdlog::error("VirtualProtect failed in Memory::PatchBytes");
-
-			return;
-		}
-
-		std::memcpy(address, bytes, kSize);
-
-		FlushInstructionCache(GetCurrentProcess(), address, kSize);
-
-		VirtualProtect(address, kSize, oldProtect, &oldProtect);
+		WriteMemory(address, bytes, kSize, hProcess);
 	}
 
-	template <typename T> requires std::is_trivially_copyable_v<T>
-	inline void PatchBytes(std::uint8_t* address, const T& data)
+	template <typename T>
+		requires std::is_trivially_copyable_v<T>
+	inline void PatchBytes(
+		std::uint8_t* address,
+		const T& data,
+		HANDLE hProcess = nullptr)
 	{
-		DWORD oldProtect{};
-
-		if (!VirtualProtect(address, sizeof(T), PAGE_EXECUTE_READWRITE, &oldProtect))
-		{
-			spdlog::error("VirtualProtect failed in Memory::PatchBytes<T>");
-			return;
-		}
-
-		std::memcpy(address, &data, sizeof(T));
-
-		FlushInstructionCache(GetCurrentProcess(), address, sizeof(T));
-
-		VirtualProtect(address, sizeof(T), oldProtect, &oldProtect);
+		WriteMemory(address, &data, sizeof(T), hProcess);
 	}
 
-	inline void PatchBytes(std::uint8_t* address, const std::uint8_t* data, std::size_t size)
+	inline void PatchBytes(
+		std::uint8_t* address,
+		const std::uint8_t* data,
+		std::size_t size,
+		HANDLE hProcess = nullptr)
 	{
-		DWORD oldProtect{};
-
-		if (!VirtualProtect(address, size, PAGE_EXECUTE_READWRITE, &oldProtect))
-		{
-			spdlog::error("VirtualProtect failed in Memory::PatchBytes(raw)");
-			return;
-		}
-
-		std::memcpy(address, data, size);
-
-		FlushInstructionCache(GetCurrentProcess(), address, size);
-
-		VirtualProtect(address, size, oldProtect, &oldProtect);
+		WriteMemory(address, data, size, hProcess);
 	}
 
-	template <typename T> requires std::is_trivially_copyable_v<T>
-	inline void PatchBytes(const std::vector<std::uint8_t*>& addresses,	std::size_t startIndex, std::size_t endIndex, std::ptrdiff_t offset, const T& data)
+	template <typename T>
+		requires std::is_trivially_copyable_v<T>
+	inline void PatchBytes(
+		const std::vector<std::uint8_t*>& addresses,
+		std::size_t startIndex,
+		std::size_t endIndex,
+		std::ptrdiff_t offset,
+		const T& data,
+		HANDLE hProcess = nullptr)
 	{
 		if (addresses.empty())
 		{
 			spdlog::error("Memory::PatchBytes(range): empty address list");
-
 			return;
 		}
 
 		if (startIndex > endIndex || endIndex >= addresses.size())
 		{
-			spdlog::error("Memory::PatchBytes(range): invalid range [{}..{}] (size={})", startIndex, endIndex, addresses.size());
+			spdlog::error(
+				"Memory::PatchBytes(range): invalid range [{}..{}] (size={})",
+				startIndex,
+				endIndex,
+				addresses.size());
 
 			return;
 		}
 
 		for (std::size_t i = startIndex; i <= endIndex; ++i)
 		{
-			std::uint8_t* addr = addresses[i];
+			std::uint8_t* address = addresses[i];
 
-			if (!addr)
-			{
+			if (!address)
 				continue;
-			}
 
-			Memory::PatchBytes(addr + offset, data);
+			PatchBytes(address + offset, data, hProcess);
 		}
 	}
 
-	inline void WriteNOPs(std::uint8_t* address, std::size_t numBytes)
+	inline void WriteNOPs(
+		std::uint8_t* address,
+		std::size_t numBytes,
+		HANDLE hProcess = nullptr)
 	{
 		if (!address || numBytes == 0)
-		{
 			return;
-		}
 
-		DWORD oldProtect{};
+		std::vector<std::uint8_t> nops(numBytes, 0x90);
 
-		if (!VirtualProtect(address, numBytes, PAGE_EXECUTE_READWRITE, &oldProtect))
-		{
-			spdlog::error("VirtualProtect failed in Memory::WriteNOPs");
-
-			return;
-		}
-
-		std::memset(address, 0x90, numBytes);
-
-		FlushInstructionCache(GetCurrentProcess(), address, numBytes);
-
-		VirtualProtect(address, numBytes, oldProtect, &oldProtect);
+		WriteMemory(address, nops.data(), numBytes, hProcess);
 	}
 
-	inline void WriteNOPs(const std::vector<std::uint8_t*>& addresses, std::size_t startIndex, std::size_t endIndex, std::ptrdiff_t offset, std::size_t numBytes)
+	inline void WriteNOPs(
+		const std::vector<std::uint8_t*>& addresses,
+		std::size_t startIndex,
+		std::size_t endIndex,
+		std::ptrdiff_t offset,
+		std::size_t numBytes,
+		HANDLE hProcess = nullptr)
 	{
 		if (addresses.empty())
 		{
@@ -294,22 +378,29 @@ namespace Memory
 
 		if (startIndex > endIndex || endIndex >= addresses.size())
 		{
-			spdlog::error("Memory::WriteNOPs(range): invalid range [{}..{}] (size={})", startIndex, endIndex, addresses.size());
+			spdlog::error(
+				"Memory::WriteNOPs(range): invalid range [{}..{}] (size={})",
+				startIndex,
+				endIndex,
+				addresses.size());
+
 			return;
 		}
 
 		if (numBytes == 0)
 		{
-			spdlog::warn("Memory::WriteNOPs(range): numBytes == 0 (nothing to do)");
+			spdlog::warn("Memory::WriteNOPs(range): numBytes == 0");
 			return;
 		}
 
 		for (std::size_t i = startIndex; i <= endIndex; ++i)
 		{
-			std::uint8_t* addr = addresses[i];
-			if (!addr) continue;
+			auto* address = addresses[i];
 
-			WriteNOPs(addr + offset, numBytes);
+			if (!address)
+				continue;
+
+			WriteNOPs(address + offset, numBytes, hProcess);
 		}
 	}
 
@@ -538,53 +629,216 @@ namespace Memory
 		return bytes;
 	}
 
-	std::uint8_t* PatternScan(void* module, const char* signature)
+	std::uint8_t* PatternScan(void* module, const char* signature, HANDLE hProcess = nullptr)
 	{
-		auto patternBytes = pattern_to_byte(signature);
-		size_t s = patternBytes.size();
+		if (!module || !signature)
+		{
+			return nullptr;
+		}
 
-		auto dos = (PIMAGE_DOS_HEADER)module;
-		auto nt = (PIMAGE_NT_HEADERS)((uint8_t*)module + dos->e_lfanew);
+		const auto patternBytes = get_pattern_bytes_cached(signature);
+		const std::size_t patternSize = patternBytes.size();
 
-		size_t size = nt->OptionalHeader.SizeOfImage;
+		if (patternSize == 0)
+		{
+			return nullptr;
+		}
 
-		uint8_t* base = (uint8_t*)module;
-		uint8_t* end = base + size;
+		// Local process scan.
+		if (!hProcess)
+		{
+			auto dos = reinterpret_cast<PIMAGE_DOS_HEADER>(module);
 
-		uint8_t* current = base;
+			if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+			{
+				return nullptr;
+			}
+
+			auto nt = reinterpret_cast<PIMAGE_NT_HEADERS>(
+				reinterpret_cast<std::uint8_t*>(module) + dos->e_lfanew);
+
+			if (nt->Signature != IMAGE_NT_SIGNATURE)
+			{
+				return nullptr;
+			}
+
+			const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(module);
+			const std::uintptr_t end = base + nt->OptionalHeader.SizeOfImage;
+
+			std::uintptr_t current = base;
+
+			while (current < end)
+			{
+				MEMORY_BASIC_INFORMATION mbi{};
+
+				if (!VirtualQuery(reinterpret_cast<void*>(current), &mbi, sizeof(mbi)))
+				{
+					break;
+				}
+
+				const std::uintptr_t regionStart =
+					reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+
+				const std::uintptr_t regionEnd = regionStart + mbi.RegionSize;
+
+				const std::uintptr_t scanStart = std::max(regionStart, base);
+				const std::uintptr_t scanEnd = std::min(regionEnd, end);
+
+				if (mbi.State == MEM_COMMIT &&
+					!(mbi.Protect & PAGE_GUARD) &&
+					!(mbi.Protect & PAGE_NOACCESS) &&
+					scanEnd > scanStart &&
+					scanEnd - scanStart >= patternSize)
+				{
+					auto* bytes = reinterpret_cast<std::uint8_t*>(scanStart);
+
+					for (std::size_t i = 0; i <= scanEnd - scanStart - patternSize; ++i)
+					{
+						bool found = true;
+
+						for (std::size_t j = 0; j < patternSize; ++j)
+						{
+							if (patternBytes[j] != -1 &&
+								bytes[i + j] != patternBytes[j])
+							{
+								found = false;
+								break;
+							}
+						}
+
+						if (found)
+						{
+							return bytes + i;
+						}
+					}
+				}
+
+				if (regionEnd <= current)
+				{
+					break;
+				}
+
+				current = regionEnd;
+			}
+
+			return nullptr;
+		}
+
+		// Remote process scan.
+		const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(module);
+
+		IMAGE_DOS_HEADER dos{};
+
+		SIZE_T bytesRead = 0;
+
+		if (!ReadProcessMemory(
+			hProcess,
+			reinterpret_cast<LPCVOID>(base),
+			&dos,
+			sizeof(dos),
+			&bytesRead) ||
+			bytesRead != sizeof(dos) ||
+			dos.e_magic != IMAGE_DOS_SIGNATURE ||
+			dos.e_lfanew <= 0)
+		{
+			return nullptr;
+		}
+
+		IMAGE_NT_HEADERS32 nt{};
+
+		const std::uintptr_t ntAddress = base + dos.e_lfanew;
+
+		if (!ReadProcessMemory(
+			hProcess,
+			reinterpret_cast<LPCVOID>(ntAddress),
+			&nt,
+			sizeof(nt),
+			&bytesRead) ||
+			bytesRead != sizeof(nt) ||
+			nt.Signature != IMAGE_NT_SIGNATURE ||
+			nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC)
+		{
+			return nullptr;
+		}
+
+		const std::uintptr_t end = base + nt.OptionalHeader.SizeOfImage;
+
+		std::uintptr_t current = base;
 
 		while (current < end)
 		{
 			MEMORY_BASIC_INFORMATION mbi{};
-			if (!VirtualQuery(current, &mbi, sizeof(mbi)))
+
+			if (!VirtualQueryEx(
+				hProcess,
+				reinterpret_cast<LPCVOID>(current),
+				&mbi,
+				sizeof(mbi)))
+			{
 				break;
+			}
 
-			uint8_t* regionStart = (uint8_t*)mbi.BaseAddress;
-			uint8_t* regionEnd = regionStart + mbi.RegionSize;
+			const std::uintptr_t regionStart =
+				reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
 
-			uint8_t* scanStart = (uint8_t*)std::max((uintptr_t)regionStart, (uintptr_t)base);
-			uint8_t* scanEnd = (uint8_t*)std::min((uintptr_t)regionEnd, (uintptr_t)end);
+			const std::uintptr_t regionEnd = regionStart + mbi.RegionSize;
+
+			const std::uintptr_t scanStart = std::max(regionStart, base);
+			const std::uintptr_t scanEnd = std::min(regionEnd, end);
+
+			const DWORD protection = mbi.Protect & 0xFF;
+
+			const bool readable =
+				protection == PAGE_READONLY ||
+				protection == PAGE_READWRITE ||
+				protection == PAGE_WRITECOPY ||
+				protection == PAGE_EXECUTE_READ ||
+				protection == PAGE_EXECUTE_READWRITE ||
+				protection == PAGE_EXECUTE_WRITECOPY;
 
 			if (mbi.State == MEM_COMMIT &&
+				readable &&
 				!(mbi.Protect & PAGE_GUARD) &&
-				!(mbi.Protect & PAGE_NOACCESS))
+				scanEnd > scanStart &&
+				scanEnd - scanStart >= patternSize)
 			{
-				for (uint8_t* i = scanStart; i + s <= scanEnd; i++)
-				{
-					bool found = true;
+				const SIZE_T regionSize = scanEnd - scanStart;
 
-					for (size_t j = 0; j < s; j++)
+				std::vector<std::uint8_t> buffer(regionSize);
+
+				if (ReadProcessMemory(
+					hProcess,
+					reinterpret_cast<LPCVOID>(scanStart),
+					buffer.data(),
+					regionSize,
+					&bytesRead) &&
+					bytesRead == regionSize)
+				{
+					for (std::size_t i = 0; i <= regionSize - patternSize; ++i)
 					{
-						if (patternBytes[j] != -1 && i[j] != patternBytes[j])
+						bool found = true;
+
+						for (std::size_t j = 0; j < patternSize; ++j)
 						{
-							found = false;
-							break;
+							if (patternBytes[j] != -1 &&
+								buffer[i + j] != patternBytes[j])
+							{
+								found = false;
+								break;
+							}
+						}
+
+						if (found)
+						{
+							return reinterpret_cast<std::uint8_t*>(scanStart + i);
 						}
 					}
-
-					if (found)
-						return i;
 				}
+			}
+
+			if (regionEnd <= current)
+			{
+				break;
 			}
 
 			current = regionEnd;
@@ -593,8 +847,38 @@ namespace Memory
 		return nullptr;
 	}
 
-	template<typename... Sigs> requires ((std::convertible_to<Sigs, const char*> && ...))
-	std::vector<std::uint8_t*> PatternScan(void* module, const char* firstSignature, Sigs... otherSignatures)
+	template<typename... Sigs>
+		requires ((std::convertible_to<Sigs, const char*> && ...))
+	std::vector<std::uint8_t*> PatternScan(
+		void* module,
+		const char* firstSignature,
+		Sigs... otherSignatures)
+	{
+		g_last_scan_signatures.clear();
+
+		g_last_scan_signatures.reserve(1 + sizeof...(Sigs));
+
+		g_last_scan_signatures.emplace_back(firstSignature);
+		(g_last_scan_signatures.emplace_back(otherSignatures), ...);
+
+		std::vector<std::uint8_t*> results;
+		results.reserve(g_last_scan_signatures.size());
+
+		for (const auto& signature : g_last_scan_signatures)
+		{
+			results.push_back(PatternScan(module, signature.c_str()));
+		}
+
+		return results;
+	}
+
+	template<typename... Sigs>
+		requires ((std::convertible_to<Sigs, const char*> && ...))
+	std::vector<std::uint8_t*> PatternScan(
+		void* module,
+		const char* firstSignature,
+		HANDLE hProcess,
+		Sigs... otherSignatures)
 	{
 		g_last_scan_signatures.clear();
 
@@ -610,7 +894,7 @@ namespace Memory
 
 		for (auto const& s : g_last_scan_signatures)
 		{
-			results.push_back(PatternScan(module, s.c_str()));
+			results.push_back(PatternScan(module, s.c_str(), hProcess));
 		}
 
 		return results;
@@ -832,54 +1116,334 @@ namespace Memory
 
 		return address + 4 + offset;
 	}
+
+	using NTSTATUS = LONG;
 	
-	static HMODULE GetHandle(const std::initializer_list<std::string>& moduleNames, unsigned int retryDelayMs = 200, int maxAttempts = 0, bool loggingEnabled = true)
+	static HMODULE GetHandle(
+		const std::initializer_list<std::string>& moduleNames,
+		unsigned int retryDelayMs = 200,
+		int maxAttempts = 0,
+		bool loggingEnabled = true)
 	{
 		int attempts = 0;
 
 		while (true)
 		{
-			for (const auto &name : moduleNames)
+			for (const auto& name : moduleNames)
 			{
 				HMODULE h = GetModuleHandleA(name.c_str());
-				
+
 				if (h != nullptr)
 				{
 					if (loggingEnabled)
 					{
-						spdlog::info("Obtained handle for {}: 0x{:x}", name, reinterpret_cast<uintptr_t>(h));
+						spdlog::info(
+							"Obtained handle for {}: 0x{:X}",
+							name,
+							reinterpret_cast<std::uintptr_t>(h));
 					}
-					
+
 					return h;
 				}
 			}
 
 			++attempts;
-			
+
 			if (maxAttempts > 0 && attempts >= maxAttempts)
 			{
 				if (loggingEnabled)
 				{
 					std::string joined;
+
 					for (auto it = moduleNames.begin(); it != moduleNames.end(); ++it)
 					{
-						if (it != moduleNames.begin()) joined += ", ";
+						if (it != moduleNames.begin())
+							joined += ", ";
+
 						joined += *it;
 					}
-					
+
 					spdlog::error("Failed to get handle of {}.", joined);
 				}
-				
+
 				return nullptr;
 			}
-			
-			std::this_thread::sleep_for(std::chrono::milliseconds(retryDelayMs));
+
+			std::this_thread::sleep_for(
+				std::chrono::milliseconds(retryDelayMs));
 		}
 	}
 
-	static HMODULE GetHandle(const std::string& moduleName, unsigned int retryDelayMs = 200, int maxAttempts = 0, bool loggingEnabled = true)
+	static HMODULE GetHandle(
+		HANDLE hProcess,
+		const std::initializer_list<std::string>& moduleNames,
+		unsigned int retryDelayMs = 200,
+		int maxAttempts = 0,
+		bool loggingEnabled = true)
 	{
-		return GetHandle(std::initializer_list<std::string>{moduleName}, retryDelayMs, maxAttempts, loggingEnabled);
+		if (!hProcess)
+			return nullptr;
+
+		const DWORD processId = GetProcessId(hProcess);
+
+		if (processId == 0)
+		{
+			if (loggingEnabled)
+				spdlog::error("GetProcessId failed. Error: {}", GetLastError());
+
+			return nullptr;
+		}
+
+		// Retrieve the target process's main executable base address.
+		auto GetMainModuleBase = [&]() -> HMODULE
+			{
+				using NtQueryInformationProcess_t = NTSTATUS(NTAPI*)(
+					HANDLE,
+					PROCESSINFOCLASS,
+					PVOID,
+					ULONG,
+					PULONG);
+
+				const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+
+				if (!ntdll)
+					return nullptr;
+
+				const auto NtQueryInformationProcess =
+					reinterpret_cast<NtQueryInformationProcess_t>(
+						GetProcAddress(ntdll, "NtQueryInformationProcess"));
+
+				if (!NtQueryInformationProcess)
+					return nullptr;
+
+				struct PROCESS_BASIC_INFORMATION_LOCAL
+				{
+					PVOID Reserved1;
+					PVOID PebBaseAddress;
+					PVOID Reserved2[2];
+					ULONG_PTR UniqueProcessId;
+					PVOID Reserved3;
+				};
+
+				PROCESS_BASIC_INFORMATION_LOCAL processInfo{};
+
+				const NTSTATUS status = NtQueryInformationProcess(
+					hProcess,
+					ProcessBasicInformation,
+					&processInfo,
+					sizeof(processInfo),
+					nullptr);
+
+				if (status < 0 || !processInfo.PebBaseAddress)
+				{
+					if (loggingEnabled)
+					{
+						spdlog::error(
+							"NtQueryInformationProcess failed. NTSTATUS: 0x{:X}",
+							static_cast<ULONG>(status));
+					}
+
+					return nullptr;
+				}
+
+				// This implementation assumes a 32-bit target process.
+				std::uint32_t imageBase = 0;
+				SIZE_T bytesRead = 0;
+
+				if (!ReadProcessMemory(
+					hProcess,
+					reinterpret_cast<std::uint8_t*>(processInfo.PebBaseAddress) + 0x08,
+					&imageBase,
+					sizeof(imageBase),
+					&bytesRead) ||
+					bytesRead != sizeof(imageBase))
+				{
+					if (loggingEnabled)
+					{
+						spdlog::error(
+							"Failed to read remote PEB.ImageBaseAddress. Error: {}",
+							GetLastError());
+					}
+
+					return nullptr;
+				}
+
+				return reinterpret_cast<HMODULE>(
+					static_cast<std::uintptr_t>(imageBase));
+			};
+
+		// Check whether one of the requested names is the main executable.
+		for (const auto& name : moduleNames)
+		{
+			if (_stricmp(name.c_str(), "Flux.exe") == 0)
+			{
+				HMODULE hModule = GetMainModuleBase();
+
+				if (hModule)
+				{
+					if (loggingEnabled)
+					{
+						spdlog::info(
+							"Obtained remote main module handle for {}: 0x{:X}",
+							name,
+							reinterpret_cast<std::uintptr_t>(hModule));
+					}
+
+					return hModule;
+				}
+
+				if (loggingEnabled)
+					spdlog::error("Failed to obtain remote main module handle for {}.", name);
+
+				return nullptr;
+			}
+		}
+
+		// Other modules: use Tool Help enumeration.
+		int attempts = 0;
+
+		while (true)
+		{
+			HANDLE snapshot = CreateToolhelp32Snapshot(
+				TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32,
+				processId);
+
+			if (snapshot == INVALID_HANDLE_VALUE)
+			{
+				if (loggingEnabled)
+				{
+					spdlog::error(
+						"CreateToolhelp32Snapshot failed. PID: {}, Error: {}",
+						processId,
+						GetLastError());
+				}
+			}
+			else
+			{
+				MODULEENTRY32W module{};
+				module.dwSize = sizeof(module);
+
+				if (Module32FirstW(snapshot, &module))
+				{
+					do
+					{
+						if (loggingEnabled)
+						{
+							spdlog::info(
+								"Remote module: {}",
+								std::filesystem::path(module.szModule).string());
+						}
+
+						for (const auto& name : moduleNames)
+						{
+							const int requiredLength = MultiByteToWideChar(
+								CP_ACP,
+								0,
+								name.c_str(),
+								-1,
+								nullptr,
+								0);
+
+							if (requiredLength == 0)
+								continue;
+
+							std::wstring wideName(requiredLength, L'\0');
+
+							MultiByteToWideChar(
+								CP_ACP,
+								0,
+								name.c_str(),
+								-1,
+								wideName.data(),
+								requiredLength);
+
+							if (_wcsicmp(module.szModule, wideName.c_str()) == 0)
+							{
+								HMODULE hModule = module.hModule;
+
+								CloseHandle(snapshot);
+
+								if (loggingEnabled)
+								{
+									spdlog::info(
+										"Obtained remote handle for {}: 0x{:X}",
+										name,
+										reinterpret_cast<std::uintptr_t>(hModule));
+								}
+
+								return hModule;
+							}
+						}
+
+					} while (Module32NextW(snapshot, &module));
+				}
+				else if (loggingEnabled)
+				{
+					spdlog::error(
+						"Module32FirstW failed. PID: {}, Error: {}",
+						processId,
+						GetLastError());
+				}
+
+				CloseHandle(snapshot);
+			}
+
+			++attempts;
+
+			if (maxAttempts > 0 && attempts >= maxAttempts)
+			{
+				if (loggingEnabled)
+				{
+					std::string joined;
+
+					for (auto it = moduleNames.begin(); it != moduleNames.end(); ++it)
+					{
+						if (it != moduleNames.begin())
+							joined += ", ";
+
+						joined += *it;
+					}
+
+					spdlog::error(
+						"Failed to get remote handle of {} after {} attempts.",
+						joined,
+						attempts);
+				}
+
+				return nullptr;
+			}
+
+			std::this_thread::sleep_for(
+				std::chrono::milliseconds(retryDelayMs));
+		}
+	}
+
+	static HMODULE GetHandle(
+		HANDLE hProcess,
+		const std::string& moduleName,
+		unsigned int retryDelayMs = 200,
+		int maxAttempts = 0,
+		bool loggingEnabled = true)
+	{
+		return GetHandle(
+			hProcess,
+			std::initializer_list<std::string>{ moduleName },
+			retryDelayMs,
+			maxAttempts,
+			loggingEnabled);
+	}
+
+	static HMODULE GetHandle(
+		const std::string& moduleName,
+		unsigned int retryDelayMs = 200,
+		int maxAttempts = 0,
+		bool loggingEnabled = true)
+	{
+		return GetHandle(
+			std::initializer_list<std::string>{ moduleName },
+			retryDelayMs,
+			maxAttempts,
+			loggingEnabled);
 	}
 
 	static std::string GetModuleFilePathUtf8(HMODULE hModule)
