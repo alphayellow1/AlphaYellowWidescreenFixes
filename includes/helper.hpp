@@ -2651,3 +2651,44 @@ namespace FileIO
 		std::filesystem::path m_path;
 	};
 }
+
+namespace Log
+{
+	template<Memory::AddressLike AddressType, Memory::AddressLike ModuleType = HMODULE>
+	void Scan(const char* name, AddressType address, ModuleType module = {})
+	{
+		const auto scanAddress = reinterpret_cast<std::uintptr_t>(Memory::ToBytePtr(address));
+
+		if (!scanAddress)
+		{
+			spdlog::error("{} Scan: Invalid address.", name);
+			return;
+		}
+
+		HMODULE hModule = reinterpret_cast<HMODULE>(Memory::ToBytePtr(module));
+
+		if (!hModule)
+		{
+			if (!GetModuleHandleExW(
+				GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				reinterpret_cast<LPCWSTR>(scanAddress),
+				&hModule))
+			{
+				spdlog::error("{} Scan: Failed to retrieve module handle.", name);
+				return;
+			}
+		}
+
+		const auto moduleBase = reinterpret_cast<std::uintptr_t>(hModule);
+
+		wchar_t modulePath[MAX_PATH]{};
+
+		const DWORD length = GetModuleFileNameW(hModule, modulePath, static_cast<DWORD>(std::size(modulePath)));
+
+		const std::string moduleName = length > 0 && length < std::size(modulePath)
+			? std::filesystem::path(modulePath).filename().string()
+			: fmt::format("0x{:X}", moduleBase);
+
+		spdlog::info("{} Scan: Address is {}+{:X}", name, moduleName, scanAddress - moduleBase);
+	}
+}
